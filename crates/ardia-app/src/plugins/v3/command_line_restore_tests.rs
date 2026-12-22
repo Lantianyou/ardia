@@ -304,3 +304,80 @@ fn quitting_while_the_engine_answers_restores_control_at_the_next_launch() {
     machine.launch();
     machine.assert_on("launched after quitting during the wait");
 }
+
+#[test]
+fn a_settings_change_never_hides_a_server_taken_while_the_engine_answers() {
+    for reason in [STOPPED, POLICY] {
+        assert_stays_off_after(reason, |machine| {
+            machine.engine_says("off", 0, Some(reason));
+            machine.change_another_setting();
+        });
+    }
+}
+
+#[test]
+fn a_second_restore_never_hides_a_server_taken_while_the_engine_answers() {
+    for reason in [STOPPED, POLICY] {
+        assert_stays_off_after(reason, |machine| {
+            machine.engine_says("off", 0, Some(reason));
+            assert!(machine.updated_while_running("updated during the wait"));
+        });
+    }
+}
+
+#[test]
+fn a_second_restore_joins_the_one_that_waits_and_control_stays_on() {
+    let mut machine = off_by_a_failed_launch("second restore while the engine answers");
+    machine.change_while_the_engine_answers(|machine| {
+        assert!(machine.updated_while_running("updated during the wait"));
+        assert_eq!(asked(machine), [true], "the engine was asked twice at once");
+    });
+    machine.assert_on("the engine answered after the update");
+    assert_eq!(
+        asked(&machine),
+        [true, true],
+        "control was asked for and then saved, and never told to stop"
+    );
+}
+
+#[test]
+fn an_engine_that_gives_no_answer_keeps_control_off_until_a_launch_that_gets_one() {
+    let mut machine = off_by_a_failed_launch("no answer to the restore");
+    machine.quit();
+    *machine.answer.lock() = Answer::NoReply;
+    machine.launch();
+    let line = machine.trace("the engine gave no answer");
+    assert!(!machine.setting_on(), "no answer turned control on. {line}");
+    assert_eq!(asked(&machine), [true, false], "{line}");
+    machine.engine_says("on", 0, None);
+    let line = machine.trace("the engine's server started late");
+    assert!(
+        !machine.setting_on(),
+        "a late start turned control on. {line}"
+    );
+    let meta = machine.run().app.store().snapshot().settings_meta.clone();
+    assert!(!meta.chosen_here("cliControl"), "{line}");
+    *machine.answer.lock() = Answer::Starts;
+    machine.quit();
+    machine.launch();
+    machine.assert_on("launched with an engine that answers");
+}
+
+#[test]
+fn a_restore_that_ended_without_control_never_blocks_a_later_one() {
+    for answer in [
+        Answer::NoReply,
+        Answer::Refuses(POLICY),
+        Answer::Refuses(STOPPED),
+    ] {
+        let mut machine = off_by_a_failed_launch("restored later in the same run");
+        machine.quit();
+        *machine.answer.lock() = answer;
+        machine.launch();
+        machine.trace("the first restore ended without control");
+        assert!(!machine.setting_on(), "{answer:?}");
+        *machine.answer.lock() = Answer::Starts;
+        assert!(machine.updated_while_running("updated after the first restore"));
+        machine.assert_on("restored after the update");
+    }
+}

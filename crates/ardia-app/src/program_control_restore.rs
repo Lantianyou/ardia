@@ -17,7 +17,7 @@ const MAX_ENGINE_STATE_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) struct Restore {
     wanted: bool,
     off_since_launch: bool,
-    statuses_before: u64,
+    asked_after: Option<u64>,
 }
 
 impl Restore {
@@ -44,19 +44,25 @@ impl ControlWrites {
 impl ProgramControlBook {
     fn want_restore(&mut self, updated: bool) -> bool {
         let restore = &mut self.writes.lock().restore;
-        restore.wanted = updated || !restore.off_since_launch;
+        restore.wanted = restore.asked_after.is_none() && (updated || !restore.off_since_launch);
         restore.wanted
     }
 
     fn take_restore(&mut self) -> bool {
-        let statuses_before = self.statuses_applied();
-        let restore = &mut self.writes.lock().restore;
-        restore.statuses_before = statuses_before;
-        std::mem::take(&mut restore.wanted)
+        std::mem::take(&mut self.writes.lock().restore.wanted)
     }
 
-    fn server_taken_since_asking(&self) -> bool {
-        self.statuses_applied() > self.writes.lock().restore.statuses_before
+    fn restore_asked(&mut self) {
+        let statuses = self.statuses_applied();
+        self.writes.lock().restore.asked_after = Some(statuses);
+    }
+
+    fn restore_ended(&mut self) -> Option<u64> {
+        self.writes.lock().restore.asked_after.take()
+    }
+
+    fn server_taken_since(&self, asked_after: u64) -> bool {
+        self.statuses_applied() > asked_after
             && matches!(
                 self.failure(),
                 Some(ControlFailure::Policy | ControlFailure::Stopped)
@@ -130,6 +136,7 @@ impl AppCoordinator {
         if state.settings.cli_control || state.settings_meta.chosen_here(CONTROL_KEY) {
             return;
         }
+        self.bridge.lock().program_control.restore_asked();
         let call = engine.call_service("ac_cli_control", "", &json!({ "on": true }).to_string());
         let weak = self.weak();
         self.spawn(async move {
@@ -138,11 +145,18 @@ impl AppCoordinator {
                 return;
             };
             match answer {
-                Err(EngineError::Cancelled) => {}
                 Ok(status) if refused_or_taken(&status) => {
+                    coordinator.bridge.lock().program_control.restore_ended();
                     log::info!("control: stays off, the engine refused it or gave its server away");
                 }
-                _ => coordinator.check_again_before_restoring(),
+                Ok(_) => coordinator.check_again_before_restoring(),
+                Err(EngineError::Cancelled) => {
+                    coordinator.bridge.lock().program_control.restore_ended();
+                }
+                Err(problem) => {
+                    log::warn!("control: stays off, the engine gave no answer: {problem}");
+                    coordinator.finish_control_restore(false);
+                }
             }
         });
     }
@@ -157,15 +171,16 @@ impl AppCoordinator {
     }
 
     pub(crate) fn finish_control_restore(&self, approved: bool) {
-        let taken = self
-            .bridge
-            .lock()
-            .program_control
-            .server_taken_since_asking();
-        if !approved || taken {
-            log::info!(
-                "Command Line: control stays off, something changed while the engine answered"
-            );
+        let undisturbed = {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.program_control;
+            let Some(asked_after) = book.restore_ended() else {
+                return;
+            };
+            !book.server_taken_since(asked_after)
+        };
+        if !approved || !undisturbed {
+            log::info!("Command Line: control wasn't restored after asking the engine");
         } else if let Err(problem) = self.restore_migrated_control() {
             log::warn!("Command Line: couldn't restore control: {problem}");
         }

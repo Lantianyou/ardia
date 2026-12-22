@@ -252,6 +252,27 @@ impl Machine {
         }
     }
 
+    fn updated_while_running(&self, body: &str) -> bool {
+        let manager = &self.bench.manager;
+        let newer = build_at(&self.pinned_version, body);
+        manager.set_official_catalog(vec![pinned(&newer, &self.pinned_version)]);
+        manager.set_official_transport(Some(Shelf::holding(&[(CLI_URL, &newer)])));
+        let outcomes = manager.update_officials_at_start();
+        self.pump();
+        outcomes.get(CONTROL_PLUGIN) == Some(&Ok(()))
+    }
+
+    fn change_another_setting(&self) {
+        let app = &self.run().app;
+        let shown = app.store().snapshot().settings.show_cli_pill;
+        app.dispatch_action(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("showCliPill", !shown),
+            from_sync: false,
+        })
+        .unwrap();
+        self.pump();
+    }
+
     fn change_while_the_engine_answers(&mut self, change: impl FnOnce(&Machine)) {
         self.quit();
         self.launch_without_plugins();

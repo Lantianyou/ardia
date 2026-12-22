@@ -22,9 +22,13 @@ enum Step {
     PersonRemovesAndReinstalls,
     PersonStopsItWhileRestoring,
     PluginStopsWhileRestoring,
+    PluginUpdatesWhileRestoring,
+    ServerTakenThenSettingWhileRestoring,
+    ServerTakenThenUpdateWhileRestoring,
+    NoAnswerWhileRestoring,
 }
 
-const STEPS: [Step; 16] = [
+const STEPS: [Step; 20] = [
     Step::Restart,
     Step::Crash,
     Step::AppUpdate,
@@ -41,6 +45,10 @@ const STEPS: [Step; 16] = [
     Step::PersonRemovesAndReinstalls,
     Step::PersonStopsItWhileRestoring,
     Step::PluginStopsWhileRestoring,
+    Step::PluginUpdatesWhileRestoring,
+    Step::ServerTakenThenSettingWhileRestoring,
+    Step::ServerTakenThenUpdateWhileRestoring,
+    Step::NoAnswerWhileRestoring,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -137,16 +145,41 @@ impl Machine {
                 self.pump();
             }
             Step::PersonRemovesAndReinstalls => self.remove_and_reinstall(),
-            Step::PersonStopsItWhileRestoring | Step::PluginStopsWhileRestoring => {
+            Step::PersonStopsItWhileRestoring
+            | Step::PluginStopsWhileRestoring
+            | Step::PluginUpdatesWhileRestoring
+            | Step::ServerTakenThenSettingWhileRestoring
+            | Step::ServerTakenThenUpdateWhileRestoring => {
+                *builds += 1;
+                let newer = format!("swapped {builds}");
                 self.engine_says("off", 0, Some(PUBLISH));
                 self.change_while_the_engine_answers(|machine| match step {
                     Step::PersonStopsItWhileRestoring => {
                         machine.run().app.stop_program_control_now()
                     }
-                    _ => {
+                    Step::PluginStopsWhileRestoring => {
                         machine.bench.manager.disable(CONTROL_PLUGIN);
                     }
+                    Step::PluginUpdatesWhileRestoring => {
+                        machine.updated_while_running(&newer);
+                    }
+                    Step::ServerTakenThenSettingWhileRestoring => {
+                        machine.engine_says("off", 0, Some(STOPPED));
+                        machine.change_another_setting();
+                    }
+                    _ => {
+                        machine.engine_says("off", 0, Some(STOPPED));
+                        machine.updated_while_running(&newer);
+                    }
                 });
+            }
+            Step::NoAnswerWhileRestoring => {
+                self.engine_says("off", 0, Some(PUBLISH));
+                self.quit();
+                *self.answer.lock() = Answer::NoReply;
+                self.launch();
+                self.engine_says("on", 0, None);
+                *self.answer.lock() = Answer::Starts;
             }
         }
     }
@@ -210,6 +243,15 @@ fn may_be_off_until_the_next_launch(step: Step) -> bool {
             | Step::StopsWhileRunning
             | Step::FailsAtLaunch
             | Step::PluginStopsWhileRestoring
+    ) || must_be_off_until_the_next_launch(step)
+}
+
+fn must_be_off_until_the_next_launch(step: Step) -> bool {
+    matches!(
+        step,
+        Step::ServerTakenThenSettingWhileRestoring
+            | Step::ServerTakenThenUpdateWhileRestoring
+            | Step::NoAnswerWhileRestoring
     )
 }
 
@@ -238,7 +280,9 @@ fn after_every_order_of_steps_the_next_launch_follows_the_persons_last_choice() 
             path.push(step);
             let wanted = wants_after(step, from.person_wants_it);
             let on = machine.setting_on();
-            if on != wanted && (on || !may_be_off_until_the_next_launch(step)) {
+            let wrongly_on = on && (!wanted || must_be_off_until_the_next_launch(step));
+            let wrongly_off = !on && wanted && !may_be_off_until_the_next_launch(step);
+            if wrongly_on || wrongly_off {
                 wrong.push(format!("{path:?}: on={on}, the person wants {wanted}"));
             }
             let state = machine.saved_state(wanted);

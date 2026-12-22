@@ -57,8 +57,9 @@ Off separately; only a missed start deadline is tried again at once, three times
 Off when the approved Command Line starts, and so do installing it, updating an approved copy (automatically or in
 Settings) and migrating a legacy approval that included control. At launch and after an automatic update Ardia asks the
 engine first, with control still off. Where the administrator's policy refuses it, control stays closed. When the engine
-has answered, Ardia checks again that the installed plugin still matches the approval, and only then saves On. It skips
-the restore when it can see that remote debugging is on in `chrome://inspect`, which shares the engine's one debugging
+has answered, Ardia checks again that the installed plugin still matches the approval, and only then saves On. Without
+an answer control stays off for that run, and the next launch asks again. Ardia asks only once at a time. It skips the
+restore when it can see that remote debugging is on in `chrome://inspect`, which shares the engine's one debugging
 server. It can't see that for some Linux profiles from the old web version, whose engine files are elsewhere.
 Once per install, the first launch of a build that turns plugins on after a
 browser update turns an installed Command Line and its control on even when either was off; a later Off is kept.
