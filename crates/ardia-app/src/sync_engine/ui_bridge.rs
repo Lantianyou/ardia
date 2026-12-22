@@ -12,11 +12,13 @@ use super::unfinished_loads::UnfinishedLoads;
 use crate::coordinator::AppCoordinator;
 use crate::shared_folders::SharedFolders;
 
+mod early_watch;
 mod folders;
 mod own_try;
 mod paused;
 #[cfg(test)]
 mod stop_tests;
+pub(crate) use early_watch::watch_closes_before_sync;
 pub(crate) use folders::start_shared_folders;
 use paused::Load;
 pub use paused::{first_refresh, refresh};
@@ -70,6 +72,7 @@ impl Drop for FinishColdStart {
 pub struct SyncInit {
     load: Load,
     own_try: own_try::OwnTry,
+    early: Option<early_watch::EarlyWatch>,
     status_wanted: bool,
     building: bool,
     pub(crate) closed: bool,
@@ -394,6 +397,7 @@ fn install(
         start_shared_folders(coordinator, shared);
     }
     watch_store(coordinator, &engine);
+    early_watch::hand_over(coordinator, &engine);
     engine.start_loop();
     coordinator.signal.emit(HostTopics::SYNC);
     answer_waiters(coordinator, Some(engine));
