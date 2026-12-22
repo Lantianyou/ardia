@@ -8,7 +8,7 @@ OnDatabaseOpened() now opens it again after 50, 150, 300 and 500 ms, and stops a
 slow. The attempts are delayed tasks, so nothing waits for them except calls for localStorage, which already queue while
 the database opens. If none works, or the error says the database is damaged, Chromium deletes and starts anew as
 before. Databases in memory, as in private windows, aren't tried again. The log names the file and the error, without
-the folders in front of it.
+the folders in front of it. All three lines are errors, because a release build prints nothing below that.
 
 Removable when Chromium itself tries again, or keeps the files, after a failed opening.
 
@@ -70,8 +70,8 @@ index 84eb428..a5de79a 100644
    }
  
 +  if (open_retries_ > 0) {
-+    LOG(WARNING) << "Page storage opened after " << open_retries_
-+                 << " more tries";
++    LOG(ERROR) << "Page storage opened after " << open_retries_
++               << " more tries";
 +    open_retries_ = 0;
 +  }
    OnConnectionFinished();
@@ -91,8 +91,8 @@ index 84eb428..a5de79a 100644
 +    open_retries_ = 0;
 +    return false;
 +  }
-+  LOG(WARNING) << "Page storage couldn't be opened, trying again: "
-+               << WithoutFolders(status);
++  LOG(ERROR) << "Page storage couldn't be opened, trying again: "
++             << WithoutFolders(status);
 +  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
 +      FROM_HERE,
 +      base::BindOnce(&LocalStorageImpl::InitiateConnection,
