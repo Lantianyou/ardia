@@ -27,8 +27,16 @@ const ALL: [Step; 5] = [
 #[derive(Default)]
 struct Drawing {
     dirty: Cell<bool>,
+    owes_present: Cell<bool>,
+    awaits_present: Cell<bool>,
     requested: Cell<usize>,
     presented: Cell<u64>,
+}
+
+impl Drawing {
+    fn owed(&self) -> bool {
+        self.dirty.get() || self.owes_present.get()
+    }
 }
 
 struct World {
@@ -62,14 +70,24 @@ impl World {
             let drawing = drawing.clone();
             move |options| {
                 drawing.requested.set(drawing.requested.get() + 1);
-                if !drawing.dirty.get() && !options.require_presentation {
+                let due = drawing.dirty.replace(false)
+                    || drawing.awaits_present.get()
+                    || options.require_presentation;
+                let Some(window) = window.upgrade().filter(|_| due) else {
                     return;
-                }
-                if let Some(window) = window.upgrade()
-                    && window.draw(&scene)
-                {
-                    drawing.dirty.set(false);
+                };
+                let presented = window.draw(&scene);
+                drawing.owes_present.set(!presented);
+                drawing
+                    .awaits_present
+                    .set(!presented && window.awaits_presentation());
+                if presented {
                     drawing.presented.set(drawing.presented.get() + 1);
+                }
+                if drawing.awaits_present.get()
+                    && let Some(wake) = window.frame_waker()
+                {
+                    wake();
                 }
             }
         }));
@@ -93,7 +111,7 @@ impl World {
     fn settle(&self) {
         run_main_queue(0.005);
         let give_up = Instant::now() + TIME_TO_DRAW;
-        while HOST_VISIBLE.get() && self.drawing.dirty.get() && Instant::now() < give_up {
+        while HOST_VISIBLE.get() && self.drawing.owed() && Instant::now() < give_up {
             run_main_queue(0.002);
         }
     }
@@ -102,11 +120,7 @@ impl World {
         self.now += BETWEEN_CLICKS;
         self.change();
         self.settle();
-        let owed = self
-            .drawing
-            .dirty
-            .get()
-            .then_some(self.drawing.presented.get());
+        let owed = self.drawing.owed().then_some(self.drawing.presented.get());
         if self.stall.decide(owed, self.now, threshold(None)) != Decision::Restart {
             return;
         }
@@ -144,7 +158,7 @@ impl World {
         set_host_visible(&self.host, true);
         self.change();
         assert!(
-            run_main_queue_until(|| !self.drawing.dirty.get()),
+            run_main_queue_until(|| !self.drawing.owed()),
             "a window that was told it can be seen draws: {}",
             self.window.debug_state()
         );
@@ -152,48 +166,41 @@ impl World {
         self.stall = FrameStall::default();
     }
 
-    fn stays_quiet_while_hidden(&mut self, path: &[Step]) {
+    fn problem_while_hidden(&mut self) -> Option<&'static str> {
         self.take(Step::Tell);
         run_main_queue(0.02);
         let before = (self.drawing.requested.get(), self.drawing.presented.get());
         for _ in 0..3 {
             self.take(Step::Click);
         }
-        assert_eq!(
-            (self.drawing.requested.get(), self.drawing.presented.get()),
-            before,
-            "clicks ask a hidden window for nothing: {path:?}"
-        );
-        assert!(self.parked(), "a hidden window stays parked: {path:?}");
+        if (self.drawing.requested.get(), self.drawing.presented.get()) != before {
+            return Some("clicks ask a hidden window for a frame");
+        }
+        (!self.parked()).then_some("a hidden window isn't parked")
     }
 
-    fn draws_again_when_clicked(&mut self, path: &[Step]) -> bool {
+    fn problem_when_clicked(&mut self) -> Option<&'static str> {
         let before = self.drawing.presented.get();
         for _ in 0..CLICKS_TO_RECOVER {
             self.take(Step::Click);
-            if self.drawing.presented.get() > before && !self.drawing.dirty.get() {
+            if self.drawing.presented.get() > before && !self.drawing.owed() {
                 break;
             }
         }
-        if self.drawing.presented.get() == before || self.parked() {
-            return false;
+        if self.drawing.presented.get() == before {
+            return Some("clicks never make it draw");
         }
-        run_main_queue(0.02);
+        if self.parked() {
+            return Some("it draws but stays parked");
+        }
         let recoveries = self.recoveries();
         for _ in 0..3 {
             self.take(Step::Click);
         }
-        assert!(
-            !self.parked(),
-            "it doesn't go back and forth: {path:?} {}",
-            self.window.debug_state()
-        );
-        assert_eq!(
-            self.recoveries(),
-            recoveries,
-            "a window that draws isn't restarted again: {path:?}"
-        );
-        true
+        if self.parked() {
+            return Some("it goes back to being parked");
+        }
+        (self.recoveries() != recoveries).then_some("a window that draws is restarted again")
     }
 
     fn recoveries(&self) -> u64 {
@@ -232,29 +239,39 @@ pub(super) fn run() {
     let platform = MacPlatform::new_attached();
     let mut world = World::open(&platform);
     let paths = paths();
-    let mut stuck = Vec::new();
+    let mut problems = std::collections::BTreeMap::<&str, Vec<&Vec<Step>>>::new();
     let mut hidden = 0;
     for path in &paths {
         world.start_over();
         for step in path {
             world.take(*step);
         }
-        if HOST_VISIBLE.get() {
-            if !world.draws_again_when_clicked(path) {
-                stuck.push(path.clone());
-            }
+        let problem = if HOST_VISIBLE.get() {
+            world.problem_when_clicked()
         } else {
             hidden += 1;
-            world.stays_quiet_while_hidden(path);
+            world.problem_while_hidden()
+        };
+        if let Some(problem) = problem {
+            problems.entry(problem).or_default().push(path);
         }
     }
     assert!(hidden > 0 && hidden < paths.len());
+    let summary: Vec<String> = problems
+        .iter()
+        .map(|(problem, orders)| {
+            format!(
+                "{problem}, in {} of {} orders, such as {:?}",
+                orders.len(),
+                paths.len(),
+                &orders[..orders.len().min(4)]
+            )
+        })
+        .collect();
     assert!(
-        stuck.is_empty(),
-        "a window that can be seen draws again when clicked, but {} of {} orders left it stuck, such as {:?}",
-        stuck.len(),
-        paths.len(),
-        &stuck[..stuck.len().min(6)]
+        summary.is_empty(),
+        "{summary:#?}\n{}",
+        world.window.debug_state()
     );
     println!(
         "attached_macos: a parked window recovers, {} orders, {hidden} of them end hidden",
