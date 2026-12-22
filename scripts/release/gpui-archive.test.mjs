@@ -372,6 +372,7 @@ test("an Apple Silicon archive keeps appcast.xml and the bundler's arguments", o
   assert.equal(args.includes("--arch"), false, args.join(" "));
   const app = join(dist, "Ardia.xcarchive/Products/Applications/Ardia.app");
   assert.equal(runTool("plutil", ["-extract", "SUFeedURL", "raw", join(app, "Contents/Info.plist")]).trim(), "https://ardia.dev/appcast.xml");
+  assert.equal(runTool("plutil", ["-extract", "SUVerifyUpdateBeforeExtraction", "raw", join(app, "Contents/Info.plist")]).trim(), "true");
   assert.doesNotMatch(readFileSync(join(dist, "provenance.txt"), "utf8"), /^arch /m);
 });
 
