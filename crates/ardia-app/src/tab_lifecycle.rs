@@ -328,7 +328,7 @@ pub fn recent_reload_count(system: &SystemState) -> usize {
     let busy = system.on_battery
         || system.low_power_mode
         || system.memory_pressure != MemoryPressure::Normal;
-    let gib = system.physical_memory as f64 / GIB;
+    let gib = (system.physical_memory as f64 / GIB).ceil();
     match () {
         _ if busy => 0,
         _ if gib >= 32.0 => 4,
@@ -2196,6 +2196,17 @@ pub(crate) mod tests {
         assert_eq!(recent_reload_count(&system(24)), 3);
         assert_eq!(recent_reload_count(&system(8)), 1);
         assert_eq!(recent_reload_count(&system(4)), 0);
+        for (gib, exact, reserved) in [(7, 0, 1), (15, 1, 3), (31, 3, 4)] {
+            assert_eq!(recent_reload_count(&system(gib)), exact);
+            assert_eq!(recent_reload_count(&system(gib + 1)), reserved);
+            for extra in [1, 1 << 28, (1 << 30) - 1] {
+                let firmware_reserved = SystemState {
+                    physical_memory: (gib << 30) + extra,
+                    ..SystemState::default()
+                };
+                assert_eq!(recent_reload_count(&firmware_reserved), reserved);
+            }
+        }
         let unplugged = SystemState {
             on_battery: true,
             ..system(48)
