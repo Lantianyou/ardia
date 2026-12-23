@@ -230,7 +230,10 @@ impl Run {
                 if let MockCall::ContainerDelete(_, id) = call
                     && life.step()
                 {
-                    let _ = std::fs::remove_dir_all(computer.container(&id));
+                    for folder in ["Default", computer.folder()] {
+                        let container = computer.path("Chromium").join(folder).join(&id);
+                        let _ = std::fs::remove_dir_all(container);
+                    }
                 }
             }
             if !store.has_unsaved_changes() || !life.step() {

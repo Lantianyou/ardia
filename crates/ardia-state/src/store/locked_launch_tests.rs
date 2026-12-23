@@ -389,3 +389,54 @@ fn nothing_changes_when_a_profile_was_made() {
     std::fs::write(root.join(SESSION), "{ cut").unwrap();
     assert_eq!(made(&open()), first, "from a backup");
 }
+
+#[test]
+fn a_deletion_without_data_is_noted_while_the_session_is_left_alone() {
+    if locks().is_empty() {
+        return;
+    }
+    let wait = Duration::from_secs(20);
+    let work = ProfileId::new("work");
+    for locked in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(SESSION), saved_session("newest")).unwrap();
+        let (store, _) = BrowserStore::open(DataDir::new(root), Default::default()).unwrap();
+        store
+            .dispatch(Action::CreateProfileAs {
+                id: work.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+        assert!(store.flush(wait));
+        drop(store);
+        let session = std::fs::read_to_string(root.join(SESSION)).unwrap();
+        let older = format!("{{\"backupAt\":{},\"session\":{session}}}", now_ms());
+        std::fs::write(root.join(BACKUP), older).unwrap();
+
+        let release = locked.then(|| (locks()[0].0)(&root.join(SESSION)));
+        let (store, _) = BrowserStore::open(without_waiting(root), Default::default()).unwrap();
+        if let Some(release) = release {
+            release();
+        }
+        let mut note = store.snapshot().data_to_delete_with(&work).unwrap();
+        note.whole_folder = false;
+        note.containers.clear();
+        store.delete_profile_noting(note).unwrap();
+        let noted = store.snapshot().persisted.data_to_delete.len();
+        assert_eq!(noted, usize::from(locked));
+        assert!(store.flush(wait));
+        assert_eq!(root.join(RECOVERY).exists(), locked);
+        drop(store);
+
+        let (store, _) = BrowserStore::open(DataDir::new(root), Default::default()).unwrap();
+        let state = store.snapshot();
+        assert!(!state.profiles.contains_key(&work), "locked: {locked}");
+        assert!(
+            state.persisted.data_to_delete.is_empty(),
+            "locked: {locked}"
+        );
+    }
+}

@@ -156,6 +156,10 @@ pub struct ProfileDataToDelete {
 }
 
 impl ProfileDataToDelete {
+    pub(crate) fn deletes_nothing(&self) -> bool {
+        !self.whole_folder && self.containers.is_empty()
+    }
+
     pub(crate) fn is_same_deletion(&self, other: &Self) -> bool {
         self.profile == other.profile && self.data == other.data
     }

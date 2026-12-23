@@ -7,6 +7,7 @@ impl BrowserState {
     fn delete_noting(
         &self,
         note: ProfileDataToDelete,
+        even_without_data: bool,
         now: Millis,
         ids: &IdGen,
     ) -> Result<(BrowserState, Outcome), ActionError> {
@@ -14,7 +15,7 @@ impl BrowserState {
         let (mut next, done) = self.reduce(Action::DeleteProfile { profile }, now, ids)?;
         let before = self.persisted.data_to_delete.clone();
         Arc::make_mut(&mut next.persisted).data_to_delete = before;
-        next.note_deletion(note);
+        next.note_deletion(note, even_without_data);
         Ok((next, done))
     }
 
@@ -36,8 +37,12 @@ impl BrowserState {
             if note.is_same_deletion(&saved) {
                 note.whole_folder &= saved.whole_folder;
             }
-            self.note_deletion(saved);
-            if let Ok((next, done)) = self.delete_noting(note, now, ids) {
+            if saved.deletes_nothing() {
+                note.whole_folder = false;
+                note.containers.clear();
+            }
+            self.note_deletion(saved, false);
+            if let Ok((next, done)) = self.delete_noting(note, false, now, ids) {
                 self = next;
                 dirty = dirty.union(Dirty::of(&done.changes));
             }
@@ -64,7 +69,10 @@ impl BrowserStore {
 
     pub fn delete_profile_noting(&self, note: ProfileDataToDelete) -> Result<Outcome, ActionError> {
         let now = (self.clock)();
-        self.commit_if(|_| true, |state, ids| state.delete_noting(note, now, ids))
+        let left_alone = self.keeps_finished_deletions();
+        let delete =
+            |state: &BrowserState, ids: &IdGen| state.delete_noting(note, left_alone, now, ids);
+        self.commit_if(|_| true, delete)
             .map(Option::unwrap_or_default)
     }
 }

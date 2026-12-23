@@ -250,6 +250,40 @@ fn a_deleted_profile_that_comes_back_in_a_rare_case_has_no_data_left() {
     }
 }
 
+#[test]
+fn a_deleted_profile_whose_data_stays_is_still_deleted_after_locked_runs() {
+    let _scope = ControlScope::isolated();
+    let forever = Life::of(FOREVER);
+    let personal = ProfileId::default_profile();
+    for (shared, deleted) in [(true, side()), (false, personal.clone())] {
+        let computer = Computer::with_a_newer_session(|store| add_profile(store, "newest"), shared);
+        let own = computer.saved().profiles[&personal].containers.clone();
+        let own = own.iter().map(|container| container.id.as_str());
+        let default = computer.path("Chromium/Default");
+        let own: Vec<_> = own.map(|id| default.join(id)).collect();
+        assert!(!own.is_empty());
+        for container in &own {
+            std::fs::create_dir_all(container).unwrap();
+        }
+        if !computer.delete_while_locked(deleted.clone()) {
+            return;
+        }
+        for _ in 0..2 {
+            let run = computer.launch_while_locked(&forever).unwrap();
+            assert!(!run.app.store().snapshot().profiles.contains_key(&deleted));
+            run.live(&computer, &forever);
+            run.die();
+        }
+        for _ in 0..2 {
+            computer.start_and_quit();
+            assert!(!computer.lists(&deleted), "{deleted} came back");
+            assert!(computer.lists(&work()) && computer.lists(&ProfileId::new("newest")));
+            assert!(computer.path("Chromium/Profile work").exists());
+            assert!(own.iter().all(|container| container.exists()), "{deleted}");
+        }
+    }
+}
+
 fn share_side_with_work(store: &BrowserStore) {
     store
         .dispatch(Action::ShareProfileData {
