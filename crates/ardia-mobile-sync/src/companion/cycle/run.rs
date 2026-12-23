@@ -5,6 +5,9 @@ use crate::companion::adapters::{
     history_expired,
 };
 use crate::companion::logins::LOGIN_SAVE_LIFETIME_MS;
+use crate::companion::spaces::{
+    computers_say_what_they_have, note_deleted_spaces, waits_to_be_cleared,
+};
 use crate::companion::state::{CompanionState, Num};
 use crate::companion::view::{data_owner, default_profile_id, live_profiles};
 use crate::host::{Host, HostTransport};
@@ -14,6 +17,7 @@ use ardia_sync_merge::{
     Adapter, Clock, IndexMap, LogFile, Millis, ScopeOptions, SyncScopeArgs, TransportError,
     pull_settled, recover_removed_outgoing, sync_scope,
 };
+use ardia_sync_protocol::spaces::SPACES_SCOPE;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -204,6 +208,10 @@ pub(super) fn scopes_run(
         ))],
         false,
     )?;
+    if computers_say_what_they_have(&c.scopes) {
+        run.scope(c, SPACES_SCOPE, Vec::new(), false)?;
+        note_deleted_spaces(&mut c.scopes);
+    }
     prune_queued_logins(c, work, now);
     if run.retiring {
         let profile_scopes: Vec<String> = c
@@ -239,6 +247,9 @@ pub(super) fn scopes_run(
         .collect();
     let mut tabs_of: IndexMap<String, Vec<LocalTab>> = IndexMap::new();
     for t in input.tabs.iter().flatten() {
+        if waits_to_be_cleared(app, t.p.as_ref()) {
+            continue;
+        }
         if let Some(p) = profile_of(&profiles, fallback.as_ref(), t.p.as_ref()) {
             tabs_of.entry(p).or_default().push(t.clone());
         }
@@ -247,6 +258,9 @@ pub(super) fn scopes_run(
     {
         let mut w = work.lock();
         for v in input.visits.iter().flatten() {
+            if waits_to_be_cleared(app, v.p.as_ref()) {
+                continue;
+            }
             let Some(p) = profile_of(&profiles, fallback.as_ref(), v.p.as_ref()) else {
                 continue;
             };
