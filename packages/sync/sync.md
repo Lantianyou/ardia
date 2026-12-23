@@ -858,8 +858,8 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
     - `compactionInterleave.test.ts`: two or three devices run the real `syncScope` with no grace and a compaction
       at every chance, on a folder that pauses each of their reads, writes and removes. A seeded scheduler resumes
       them in 600 different orders, and after every removal a new device reading only the folder must rebuild every
-      record written so far (an idle cycle that also removes snapshots loses writes in 37 of the 600). It also checks
-      that the model's files, configs and `model` scripts stay wired together.
+      record written so far, with its value (an idle cycle that also removes snapshots loses writes in 36 of the 600).
+      It also checks that the model's files, configs and `model` scripts stay wired together.
     - `hlc.test.ts`: stamps stay in order when a clock held back by a peer far ahead runs past the counter's last
       digit, and a longer counter from an older peer is still beaten by the next tick.
     - `extensions.test.ts`: install with state and approval, no echo; on/off, incognito and pin both ways; a

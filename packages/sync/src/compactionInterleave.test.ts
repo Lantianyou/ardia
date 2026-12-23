@@ -31,6 +31,7 @@ test("the compaction model is wired to the on-demand checks and its mutation", (
 });
 
 const SCOPE = "s";
+const valueOf = (key: string) => `value of ${key}`;
 
 function prng(seed: number) {
   let a = seed + 0x9e3779b9;
@@ -92,7 +93,7 @@ class Lab {
     const readOnly: Transport = { write: async () => null, read: async (_scope, known) => listingOf(files, known), remove: async () => {} };
     const joiner = new Peer("joiner", this, {});
     await joiner.sync(readOnly);
-    return [...expected].filter((key) => !joiner.store.has(key));
+    return [...expected].filter((key) => joiner.store.get(key) !== valueOf(key));
   }
 }
 
@@ -137,7 +138,7 @@ async function interleave(seed: number) {
     for (let round = 0; round < 3; round++) {
       if (round < 2) {
         const key = `x:${peer.id}-${round}`;
-        peer.store.set(key, round);
+        peer.store.set(key, valueOf(key));
         written.add(key);
       }
       await peer.sync();
