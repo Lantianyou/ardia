@@ -8,6 +8,7 @@ import { publishedBuilds } from "./agent/release-health.mjs";
 import { github, readCache } from "./stats/github.mjs";
 import { RELEASE_VERSION } from "./stats/queries.mjs";
 import { parseSince } from "./stats/since.mjs";
+import { buildVersions } from "./symbols/build-versions.mjs";
 import { clickhouse, hasTelemetryEnv } from "./telemetry-env.mjs";
 import {
   APP_LIBS, APP_SOURCES, AUTO_EVENTS, DAILY_LIB, HISTORY_SOURCE, PRODUCTION_HOSTS, SITE_EVENTS, SITE_LIBS, SITE_SOURCES, classifyNoise, visitorOnSql,
@@ -25,6 +26,7 @@ ending now, plus what changed since the last run. Writes the visual as an SVG an
 
 const STATE = join(homedir(), ".local/state/ardia/stats-last.json");
 const SVG_DIR = "/tmp/ardia-stats";
+const BUILD_IDS_MS = 20_000;
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const args = process.argv.slice(2);
@@ -94,8 +96,18 @@ const attempt = async (name, fn) => {
 };
 
 const crashBuilds = async () => {
-  const builds = await attempt("published build IDs", () => publishedBuilds({ runner: (queries) => Promise.all(queries.map(clickhouse)) }));
+  let failed = 0;
+  const log = (line) => {
+    failed++;
+    process.stderr.write(`${line}\n`);
+  };
+  const read = (options) => {
+    const deadline = AbortSignal.timeout(BUILD_IDS_MS);
+    return buildVersions({ ...options, fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, deadline]) }) });
+  };
+  const builds = await attempt("published build IDs", () => publishedBuilds({ runner: (queries) => Promise.all(queries.map(clickhouse)), read, log }));
   if (!builds?.size) problems.push(NO_BUILD_IDS);
+  else if (failed) problems.push(`${failed} published build ID ${failed === 1 ? "list" : "lists"} couldn't be read, so some Mac crashes may count under the version their report names, which can be a newer one`);
   return builds ?? new Map();
 };
 

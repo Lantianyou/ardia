@@ -217,7 +217,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
     ),
     query(
       `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), toString(Event), SessionId, if(${CLI_SOURCE}, LogAttributes['cli_version'], toString(AppVersion)),
-         mapApply((k, v) -> (k, substring(v, 1, ${VALUE_CAP})), mapFilter((k, v) -> k NOT IN ('$exception_list', 'distinct_id', 'event', 'uuid') AND v != '', CAST(LogAttributes, 'Map(String, String)'))),
+         mapApply((k, v) -> (k, if(k = 'crash_images', v, substring(v, 1, ${VALUE_CAP}))), mapFilter((k, v) -> k NOT IN ('$exception_list', 'distinct_id', 'event', 'uuid') AND v != '', CAST(LogAttributes, 'Map(String, String)'))),
          if(Event = '$exception', substring(LogAttributes['$exception_list'], 1, 6000), '')
        FROM ${otelLogs(DATA_START_MS)}
        WHERE ${PERSON_EVENTS} AND ${span} AND ${who} AND Event IN (${TIMELINE_EVENTS.map((e) => `'${e}'`).join(", ")})
