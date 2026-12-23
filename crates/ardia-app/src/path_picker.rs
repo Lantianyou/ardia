@@ -64,6 +64,29 @@ pub fn save_folder() -> PathBuf {
     }
 }
 
+const STOPPED: &str = "the work stopped";
+
+pub(crate) async fn write_picked(path: PathBuf, text: String) -> Result<PathBuf, String> {
+    crate::counted::prepare_in_background(None, "ardia-picked-write", move || {
+        std::fs::write(&path, text).map_err(|problem| problem.to_string())?;
+        Ok(path)
+    })
+    .await
+    .unwrap_or_else(|_| Err(STOPPED.to_owned()))
+}
+
+pub(crate) async fn read_picked<T: Send + 'static>(
+    path: PathBuf,
+    parse: fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::counted::prepare_in_background(None, "ardia-picked-read", move || {
+        let text = std::fs::read_to_string(&path).map_err(|problem| problem.to_string())?;
+        parse(&text)
+    })
+    .await
+    .unwrap_or_else(|_| Err(STOPPED.to_owned()))
+}
+
 #[derive(Default)]
 pub struct PathPickers {
     next: u64,
@@ -104,6 +127,9 @@ impl AppCoordinator {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+pub(crate) mod slow_file;
 
 #[cfg(test)]
 mod tests {
