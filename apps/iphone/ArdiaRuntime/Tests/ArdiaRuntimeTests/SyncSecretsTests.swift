@@ -11,6 +11,7 @@ struct SyncSecretsTests {
     struct Stored: Sendable {
       var items: [KeychainItem: Data] = [:]
       var failing: Set<KeychainItem> = []
+      var readProblem: KeychainProblem?
       var locked = false
     }
 
@@ -19,6 +20,7 @@ struct SyncSecretsTests {
     func read(_ item: KeychainItem) throws(KeychainProblem) -> Data {
       let result: Result<Data, KeychainProblem> = state.withLock { stored in
         if stored.locked { return .failure(.unavailable) }
+        if let problem = stored.readProblem { return .failure(problem) }
         guard let data = stored.items[item] else { return .failure(.missing) }
         return .success(data)
       }
@@ -293,6 +295,68 @@ struct SyncSecretsTests {
     #expect(try secrets.startSecret(deviceId: device) == (try derived(entropy)))
     secrets.remove(deviceId: device)
     #expect(throws: KeychainProblem.missing) { try secrets.startSecret(deviceId: device) }
+  }
+
+  func pair(_ scratch: Scratch) throws -> SyncPairing {
+    let folder = scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let bookmark = try folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+    let pairing = SyncPairing(
+      deviceId: device, deviceName: "iPhone", folderBookmark: bookmark, folderName: "Ardia Sync",
+      folderIdentity: SyncPairing.identity(of: folder), expoSeen: "")
+    try SyncPairingStore(directory: scratch.paths.sync).save(pairing)
+    return pairing
+  }
+
+  @Test(
+    "A Keychain error at launch keeps the pairing, and sync starts once the error has passed",
+    arguments: [KeychainProblem.denied, .unavailable, .failed(errSecNotAvailable), .failed(errSecMissingEntitlement)])
+  func passingKeychainError(problem: KeychainProblem) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let pairing = try pair(scratch)
+    try items.write(try derived(entropy), to: material)
+    items.state.withLock { $0.readProblem = problem }
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .offline)
+    #expect(sync.pairing == pairing)
+    items.state.withLock { $0.readProblem = nil }
+    await sync.cycleNow()
+    #expect(sync.session != nil)
+    await runtime.close()
+  }
+
+  @Test("Only a sync key that is gone asks to connect again")
+  func missingKey() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .needsReset)
+    await runtime.close()
+  }
+
+  @Test("A pairing file that can't be read right now isn't taken for a phone that never synced")
+  func unreadablePairing() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let pairing = try pair(scratch)
+    try items.write(try derived(entropy), to: material)
+    let file = SyncPairingStore(directory: scratch.paths.sync).file.path(percentEncoded: false)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .offline)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+    await sync.cycleNow()
+    #expect(sync.pairing?.deviceId == pairing.deviceId)
+    #expect(sync.session != nil)
+    await runtime.close()
   }
 
   @Test("The Face ID window closes after five minutes")
