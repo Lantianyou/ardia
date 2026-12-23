@@ -67,6 +67,7 @@ pub(super) fn unless_paused(
             return Ok(action);
         }
         resumes |= bridge.sync_status.loaded && !bridge.sync_status.enabled;
+        resumes &= bridge.sync_init.own_try.stops_running == 0;
         if resumes {
             bridge.sync_init.load = Load::Resumed;
         } else if matches!(action, SyncAction::Stop { .. }) {
@@ -306,7 +307,6 @@ fn while_paused(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
         .name("ardia-sync-action".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let _stops = stops;
             let answer = match action {
                 SyncAction::Stop { delete_data } => me.upgrade().map_or_else(
                     || SyncAnswer::Failed(NOT_SYNCING.to_owned()),
@@ -317,6 +317,7 @@ fn while_paused(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
                     action,
                 ),
             };
+            drop(stops);
             let _ = sender.send(answer);
         });
     if let Err(problem) = spawned {
@@ -429,6 +430,70 @@ mod tests {
             }
             assert_eq!(*answer.lock(), Some(!closing));
             app.begin_shutdown();
+        }
+    }
+
+    fn click(app: &AppCoordinator, action: SyncAction) -> Option<SyncAnswer> {
+        let refused = unless_paused(app, action).err()?;
+        Some(futures::executor::block_on(refused).unwrap())
+    }
+
+    #[test]
+    fn nothing_ends_the_pause_while_a_stop_is_running() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let app = paused_but_not_installed(data.path());
+        let folder = || data.path().to_string_lossy().into_owned();
+        let phrase = || ardia_ui::sync_api::PhraseText("twenty four words".to_owned());
+        type Click<'a> = Box<dyn Fn() -> SyncAction + 'a>;
+        let clicks: [(bool, Click); 4] = [
+            (true, Box::new(|| SyncAction::SyncNow)),
+            (true, Box::new(|| SyncAction::TurnOn { folder: folder() })),
+            (
+                true,
+                Box::new(|| SyncAction::EnterPhrase {
+                    folder: folder(),
+                    phrase: phrase(),
+                }),
+            ),
+            (false, Box::new(|| SyncAction::RecoveryWords)),
+        ];
+        for (shown_on, action) in clicks {
+            for stops in [2, 1] {
+                let mut bridge = app.bridge.lock();
+                bridge.sync_init.load = Load::Paused;
+                bridge.sync_init.own_try.stops_running = stops;
+                bridge.sync_status.loaded = true;
+                bridge.sync_status.enabled = shown_on;
+                drop(bridge);
+                let answer = click(&app, action());
+                assert!(
+                    matches!(&answer, Some(SyncAnswer::Failed(why)) if why == NOT_SYNCING),
+                    "{:?}: {answer:?}",
+                    action()
+                );
+                assert_eq!(app.bridge.lock().sync_init.load, Load::Paused);
+            }
+            app.bridge.lock().sync_init.own_try.stops_running = 0;
+            assert!(click(&app, action()).is_none(), "{:?}", action());
+            assert_eq!(app.bridge.lock().sync_init.load, Load::Resumed);
+        }
+    }
+
+    #[test]
+    fn sync_now_ends_the_pause_right_after_a_deletion_that_failed() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let app = paused_but_not_installed(data.path());
+        std::fs::remove_file(data.path().join("sync-key-dev")).unwrap();
+        for _ in 0..50 {
+            app.bridge.lock().sync_init.load = Load::Paused;
+            let refused = click(&app, SyncAction::Stop { delete_data: true });
+            assert!(
+                matches!(refused, Some(SyncAnswer::Failed(_))),
+                "{refused:?}"
+            );
+            assert!(click(&app, SyncAction::SyncNow).is_none(), "still refused");
         }
     }
 

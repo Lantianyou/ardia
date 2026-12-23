@@ -15,6 +15,8 @@ use crate::shared_folders::SharedFolders;
 mod folders;
 mod own_try;
 mod paused;
+#[cfg(test)]
+mod stop_tests;
 pub(crate) use folders::start_shared_folders;
 use paused::Load;
 pub use paused::{first_refresh, refresh};
