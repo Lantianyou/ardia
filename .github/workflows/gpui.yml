@@ -328,8 +328,7 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         timeout-minutes: 6
         with: *lint-checkout
-      - &start-linux-sources
-        name: Expand Linux sources using main's cached blobs
+      - name: Expand Linux sources using main's cached blobs
         env:
           GPUI_SOURCES: *gpui-sources
           EXPAND_SOURCES: &expand-sources |
@@ -496,8 +495,7 @@ jobs:
           : "${LOCK:?Missing sticky disk lock hash}"
           python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$CARGO_TARGET_DIR/gpui-source-times.json"
           printf '%s\n' "$LOCK" > "$CARGO_TARGET_DIR/gpui-lock-hash"
-      - &save-sources-pack
-        name: Cache checked-out source blobs for the next sparse checkout
+      - name: Cache checked-out source blobs for the next sparse checkout
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
@@ -541,7 +539,24 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: *linux-bootstrap
-      - *start-linux-sources
+      - &start-linux-sources
+        name: Expand Linux sources using main's cached blobs
+        env:
+          GPUI_SOURCES: *gpui-sources
+          EXPAND_SOURCES: *expand-sources
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/sticky-ready" "$RUNNER_TEMP/sources.status"
+          nohup bash -s >"$RUNNER_TEMP/source-pack.log" 2>&1 <<'BASH' &
+          if [[ $(git config --get remote.origin.promisor) == true ]]; then
+            until [[ -f "$RUNNER_TEMP/sticky-ready" || $SECONDS -ge 12 ]]; do sleep 0.05; done
+            pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+            if [[ -f "$RUNNER_TEMP/sticky-ready" && -s "$pack" ]]; then
+              timeout 10 git index-pack --stdin <"$pack" || echo "Source pack unavailable, fetching from origin"
+            fi
+          fi
+          bash -ec "$EXPAND_SOURCES" || echo 1 > "$RUNNER_TEMP/sources.status"
+          BASH
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -621,7 +636,15 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env: *sticky-lock
         run: *record-sticky-cache
-      - *save-sources-pack
+      - &save-sources-pack
+        name: Cache checked-out source blobs for the next sparse checkout
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+          git ls-files -ts | awk '$1 == "H" && $2 != "160000" {print $3}' |
+            git pack-objects --window=0 --stdout >"$pack.part"
+          mv "$pack.part" "$pack"
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"
