@@ -10,6 +10,8 @@ refresh rate, rotation, built-in flag and name are the last known ones, and one 
 - `CGDisplayCopyDisplayMode` and `CGDisplayUsesForceToGray` must stay off the worker: while one waits there, display links
   or new windows wait on the main thread.
 An answer that a newer change has overtaken is dropped, and the worker asks again.
+When all screens are known, the list of online displays isn't asked for either. The last 16 unplugged screens stay known,
+so one that leaves and returns, as a monitor can when the Mac wakes, isn't asked directly. A connected one is never dropped.
 A new or changed screen is asked directly, as before, and so is one whose answer makes no sense or takes over 10 seconds. `--ardia-ask-screens-directly` turns the worker off for one launch.
 
 --- a/ui/display/mac/screen_mac.mm
@@ -27,22 +29,24 @@ A new or changed screen is asked directly, as before, and so is one whose answer
  
  #include "base/apple/bridging.h"
  #include "base/apple/foundation_util.h"
-@@ -24,6 +28,8 @@
+@@ -24,6 +28,9 @@
  #include "base/mac/mac_util.h"
  #include "base/notimplemented.h"
  #include "base/strings/sys_string_conversions.h"
 +#include "base/task/sequenced_task_runner.h"
 +#include "base/task/thread_pool.h"
++#include "base/threading/scoped_blocking_call.h"
  #include "base/timer/timer.h"
  #include "base/trace_event/trace_event.h"
  #include "build/build_config.h"
-@@ -81,15 +87,205 @@
+@@ -81,15 +88,216 @@
    return displays;
  }
  
 -DisplayMac BuildDisplayForScreen(NSScreen* screen) {
 +constexpr int kMacOSVersionsWithScreensOffMainTested[] = {15, 26, 27};
 +constexpr base::TimeDelta kScreenAnswerTimeout = base::Seconds(10);
++constexpr size_t kMostUnpluggedScreensKept = 16;
 +
 +struct ScreenKey {
 +  CGDirectDisplayID number;
@@ -103,7 +107,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +    }
 +  }
 +
-+  std::vector<ScreenKey> Listed() const {
++  std::vector<ScreenKey> EverListed() const {
 +    std::vector<ScreenKey> keys;
 +    if (overdue_) {
 +      return keys;
@@ -116,8 +120,15 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +    return keys;
 +  }
 +
-+  void KeepListed(const std::vector<ScreenKey>& keys) {
++  void SetListed(const std::vector<ScreenKey>& keys) {
 +    std::vector<Entry> kept;
++    std::vector<Entry> unplugged;
++    for (const Entry& entry : entries_) {
++      if (entry.listed && unplugged.size() < kMostUnpluggedScreensKept &&
++          std::ranges::find(keys, entry.key) == keys.end()) {
++        unplugged.push_back(entry);
++      }
++    }
 +    for (const ScreenKey& key : keys) {
 +      const auto entry = std::ranges::find(entries_, key, &Entry::key);
 +      if (entry != entries_.end()) {
@@ -125,6 +136,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +        kept.push_back(*entry);
 +      }
 +    }
++    kept.insert(kept.end(), unplugged.begin(), unplugged.end());
 +    entries_ = std::move(kept);
 +  }
 +
@@ -210,6 +222,8 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +}
 +
 +std::vector<ScreenAnswer> AskAboutScreens(std::vector<ScreenAnswer> screens) {
++  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
++                                                base::BlockingType::MAY_BLOCK);
 +  @autoreleasepool {
 +    for (ScreenAnswer& each : screens) {
 +      each.details = AskAboutScreen(each.screen, each.key.number);
@@ -244,7 +258,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
    NSScreen* primary = NSScreen.screens.firstObject;
  
    // Convert work area's coordinate systems.
-@@ -183,35 +379,57 @@
+@@ -183,35 +391,54 @@
    }
    display.set_is_monochrome(CGDisplayUsesForceToGray());
  
@@ -285,12 +299,10 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +std::vector<DisplayMac> BuildKnownDisplays(KnownScreens& known) {
 +  NSArray<NSScreen*>* screens = NSScreen.screens;
 +  std::vector<NSScreen*> in_order;
-+  std::vector<ScreenKey> present;
-+  for (const ScreenKey& key : known.Listed()) {
++  for (const ScreenKey& key : known.EverListed()) {
 +    for (NSScreen* screen in screens) {
 +      if (KeyForScreen(screen) == key) {
 +        in_order.push_back(screen);
-+        present.push_back(key);
 +        break;
 +      }
 +    }
@@ -298,7 +310,6 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +  if (in_order.size() != screens.count) {
 +    return {};
 +  }
-+  known.KeepListed(present);
 +  std::vector<DisplayMac> displays;
 +  for (NSScreen* screen : in_order) {
 +    displays.push_back(BuildDisplayForScreen(screen, known));
@@ -315,7 +326,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
  
    // Don't just return all online displays.  This would include displays
    // that mirror other displays, which are not desired in this list.  It's
-@@ -225,7 +443,7 @@
+@@ -225,7 +452,7 @@
    CGDisplayCount online_display_count = 0;
    if (CGGetOnlineDisplayList(online_displays.size(), online_displays.data(),
                               &online_display_count) != kCGErrorSuccess) {
@@ -324,7 +335,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
    }
  
    using ScreenIdsToScreensMap = std::map<CGDirectDisplayID, NSScreen*>;
-@@ -238,6 +456,7 @@
+@@ -238,6 +465,7 @@
    }
  
    std::vector<DisplayMac> displays_mac;
@@ -332,7 +343,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
  
    auto online_span = base::span(online_displays).first(online_display_count);
    for (CGDirectDisplayID online_display : online_span) {
-@@ -247,13 +466,17 @@
+@@ -247,13 +475,17 @@
        // mirror it will not be.
        auto foundScreen = screen_ids_to_screens.find(online_display);
        if (foundScreen != screen_ids_to_screens.end()) {
@@ -344,7 +355,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
      }
    }
  
-+  known.KeepListed(listed);
++  known.SetListed(listed);
 +
    return displays_mac.empty()
 -             ? std::vector<DisplayMac>(1, BuildPrimaryDisplay())
@@ -352,7 +363,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
               : displays_mac;
  }
  
-@@ -282,6 +505,7 @@
+@@ -282,6 +514,7 @@
  
      auto update_block = ^(NSNotification* notification) {
        OnNSScreensMayHaveChanged();
@@ -360,7 +371,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
      };
  
      NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
-@@ -449,12 +673,13 @@
+@@ -449,12 +682,13 @@
                                               void* userInfo) {
      ScreenMac* screen_mac = static_cast<ScreenMac*>(userInfo);
      screen_mac->OnNSScreensMayHaveChanged();
@@ -375,7 +386,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
  
      std::vector<Display> displays = DisplaysFromDisplaysMac(displays_mac_);
      if (displays != displays_) {
-@@ -483,9 +708,51 @@
+@@ -483,9 +717,51 @@
      // has been observed that -[NSScreen screens] changes before any
      // notifications are received. See crbug.com/1021340 and crbug.com/1352564
      DISPLAY_LOG(DEBUG) << "-[NSScreen screens] changed before notification.";
@@ -428,7 +439,7 @@ A new or changed screen is asked directly, as before, and so is one whose answer
    void OnDelayedNotification() {
      // This can only be called `delayed_notification_new_displays_` is identical
      // to `displays_` except for HDR headroom.
-@@ -579,6 +846,10 @@
+@@ -579,6 +855,10 @@
    // OnNSScreensMayHaveChanged.
    std::vector<DisplayMac> displays_mac_;
  

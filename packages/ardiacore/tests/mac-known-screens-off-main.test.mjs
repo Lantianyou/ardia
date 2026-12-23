@@ -9,6 +9,8 @@ const patch = readFileSync(new URL("../../../engine/patches/chromium-mac-known-s
 const added = patch.slice(patch.indexOf("\n--- a/")).split("\n").filter((line) => /^\+(?!\+\+ )/.test(line)).map((line) => line.slice(1)).join("\n");
 const screens = added.match(/struct ScreenKey \{[^]+?(?=\nbool MayAskAboutScreensOffMain)/)[0];
 
+const kept = added.match(/constexpr size_t kMostUnpluggedScreensKept = .+;/)[0];
+
 const program = (screens) => `
 #import <Foundation/Foundation.h>
 #include <algorithm>
@@ -19,6 +21,7 @@ const program = (screens) => `
 #include <functional>
 using CGDirectDisplayID = uint32_t;
 @class NSScreen;
+${kept}
 ${screens}
 struct Monitor { std::string id; int number; int area; };
 static ScreenKey Key(const Monitor& m) { return {(CGDirectDisplayID)m.number, NSMakeRect(m.number * 1000, 0, 900, 900), 1, @{}}; }
@@ -32,7 +35,8 @@ struct World {
   void Build() {
     shown.clear(); std::vector<ScreenKey> keys;
     for (auto& m : plugged) { ScreenKey k = Key(m); const ScreenDetails* d = known.Find(k); ScreenDetails use; if (d) use = *d; else { direct++; use = Truth(m); known.Learn(k, use); } shown.push_back({k, use}); keys.push_back(k); }
-    known.KeepListed(keys);
+    const std::vector<ScreenKey> ever = known.EverListed();
+    if (!std::ranges::all_of(keys, [&](const ScreenKey& key) { return std::ranges::find(ever, key) != ever.end(); })) known.SetListed(keys);
   }
   void Ask() { if (!known.Ask()) return; open = true; open_questions++; most_open = std::max(most_open, open_questions); question.clear(); for (auto& m : plugged) question.push_back({nil, Key(m), Truth(m)}); }
   void Notice() { Build(); Ask(); }
@@ -48,16 +52,16 @@ struct World {
   bool Right() { if (shown.size() != plugged.size()) return false; for (size_t i = 0; i < shown.size(); i++) { auto t = Truth(plugged[i]); if (shown[i].second.name != t.name || !NSEqualRects(shown[i].second.visible_frame, t.visible_frame)) return false; } return true; }
 };
 int main() {
-  const int kinds = 9, length = 5; long total = 1, bad = 0, many = 0, loops = 0, spoiled = 0, late = 0, stale = 0, stuck = 0; for (int i = 0; i < length; i++) total *= kinds;
+  const int kinds = 9, length = 5; long total = 1, bad = 0, many = 0, loops = 0, spoiled = 0, late = 0, returned = 0, stuck = 0; for (int i = 0; i < length; i++) total *= kinds;
   for (long code = 0; code < total; code++) @autoreleasepool {
-    World w; w.Build(); w.direct = 0; bool overdue = false; long c = code;
+    World w; w.Build(); w.direct = 0; bool overdue = false, sensible = true; long c = code;
     for (int i = 0; i < length; i++, c /= kinds) {
       int k = c % kinds; const bool right = w.Right();
       switch (k) {
         case 0: w.plugged[0].area += 7; w.Notice(); break;
         case 1: w.plugged[0].id += "x"; w.Notice(); break;
         case 2: if (w.plugged.size() > 1) w.plugged.pop_back(); w.Notice(); break;
-        case 3: if (w.plugged.size() < 2) { w.plugged.push_back({"C" + std::to_string(i), 2, 20}); w.Notice(); stale += w.shown[1].second.name != w.plugged[1].id; } else w.Notice(); break;
+        case 3: if (w.plugged.size() < 2) { w.plugged.push_back({"C" + std::to_string(i), 2, 20}); const int asked = w.direct; w.Notice(); returned += sensible && w.direct != asked; } else w.Notice(); break;
         case 4: w.Notice(); break;
         case 5: w.Answer(false); break;
         case 6: w.Answer(true); break;
@@ -65,6 +69,7 @@ int main() {
         case 8: if (w.plugged.size() > 1) std::swap(w.plugged[0].id, w.plugged[1].id); w.Notice(); break;
       }
       if ((k == 5 || k == 6) && right && !w.Right() && true) spoiled++;
+      if (k == 6 || k == 7) sensible = false;
       if (k == 7 && w.open) overdue = true;
       if (k == 5 || k == 6) overdue = false;
       if (overdue && !w.Right() && true) late++;
@@ -76,7 +81,18 @@ int main() {
     w.direct = 0; w.Notice(); stuck += w.direct != 0;
   }
   World quiet; quiet.Build(); quiet.direct = 0; for (int i = 0; i < 50; i++) { quiet.Notice(); quiet.plugged[0].area++; } int asked = quiet.direct;
-  printf("%ld %ld %ld %ld %ld %ld %ld %ld %d", total, bad, many, loops, spoiled, late, stale, stuck, asked);
+  World busy; busy.Build(); busy.direct = 0; size_t most = 0; int forgotten = 0;
+  for (int i = 0; i < 39; i++) {
+    busy.plugged.push_back({"visitor", 10 + i, 10}); busy.Notice(); busy.Answer(false); forgotten += busy.direct != 1; busy.direct = 0;
+    busy.plugged.pop_back(); busy.Notice(); busy.Answer(false); forgotten += busy.direct != 0; busy.direct = 0;
+    most = std::max(most, busy.known.EverListed().size());
+  }
+  World desks; const Monitor second = desks.plugged[1]; desks.Build();
+  desks.plugged.pop_back(); desks.Notice(); desks.Answer(false);
+  desks.plugged.push_back({"C", 3, 10}); desks.Notice(); desks.Answer(false);
+  desks.plugged.back() = second; desks.direct = 0; desks.Notice(); returned += desks.direct;
+  World twins; twins.plugged = {{"X", 1, 10}, {"X (2)", 2, 10}}; twins.Build(); twins.plugged = {{"X", 2, 10}}; twins.Notice(); twins.Answer(false);
+  printf("%ld %ld %ld %ld %ld %ld %ld %ld %d %d %zu %d", total, bad, many, loops, spoiled, late, returned, stuck, asked, forgotten, most, !twins.Right());
 }
 `;
 
@@ -127,6 +143,7 @@ template <class T, class A> auto BindOnce(void (T::*act)(A), T* self) { return [
 template <class R, class A> auto BindOnce(R (*ask)(A), A&& given) { return [=] { return ask(given); }; }
 }
 ${limit}
+${kept}
 ${screens}
 ScreenKey KeyForScreen(NSScreen*) { return {1, NSMakeRect(0, 0, 900, 900), 1, @{}}; }
 const ScreenDetails kTruth = {NSMakeRect(0, 0, 900, 890), 60, 0, false, "A"};
@@ -178,7 +195,7 @@ const without = (from, to = "") => {
   assert.equal(screens.split(from).length, 2, from);
   return screens.replace(from, () => to);
 };
-const COUNTS = ["orders", "wrong at the end", "two questions at once", "endless questions", "right values spoiled by an answer", "wrong after giving up", "values of a screen that's gone", "still direct after an answer", "direct questions for known screens"];
+const COUNTS = ["orders", "wrong at the end", "two questions at once", "endless questions", "right values spoiled by an answer", "wrong after giving up", "direct questions for a screen that came back", "still direct after an answer", "direct questions for known screens", "forgotten screens that are still connected", "screens remembered", "an old name for the twin that stays"];
 const broken = {
   "another monitor under an old number, or a new name": [without(" || fresh.name != known.name"), "wrong at the end"],
   "a notice during a question": [without("      ask_again_ = true;\n"), "wrong at the end"],
@@ -188,13 +205,16 @@ const broken = {
   "one question at a time": [without("    if (asking_) {\n      ask_again_ = true;\n      return false;\n    }\n"), "two questions at once"],
   "no answer for too long": [without("    overdue_ = asking_;\n", "    overdue_ = false;\n"), "wrong after giving up"],
   "back to the worker after a late answer": [without("    overdue_ = false;\n    bool changed", "    bool changed"), "still direct after an answer"],
-  "forgetting a screen that's gone": [without("    entries_ = std::move(kept);\n"), "values of a screen that's gone"],
+  "remembering a screen that's unplugged": [without("    kept.insert(kept.end(), unplugged.begin(), unplugged.end());\n"), "direct questions for a screen that came back"],
+  "the names of identical monitors": [without(" || fresh.name != known.name"), "an old name for the twin that stays"],
   "known screens at all": [without("if (!enabled_ || overdue_) {", "if (true) {"), "direct questions for known screens"],
 };
 
 test("every order of up to five screen events ends with the right values and never asks twice at once or on the main thread for a known screen", { skip: process.platform !== "darwin" }, async () => {
   const [good, ...bad] = await Promise.all([run(program(screens)), ...Object.values(broken).map(([changed]) => run(program(changed)))]);
-  assert.deepEqual(good, [9 ** 5, 0, 0, 0, 0, 0, 0, 0, 0], COUNTS.join(", "));
+  assert.deepEqual(good, [9 ** 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0], COUNTS.join(", "));
+  const endless = await run(program(without(" && unplugged.size() < kMostUnpluggedScreensKept")));
+  assert.equal(endless[COUNTS.indexOf("screens remembered")], 41, "without the limit every unplugged screen would be kept");
   Object.entries(broken).forEach(([protection, [, count]], index) => assert.ok(bad[index][COUNTS.indexOf(count)] > 0, `without "${protection}" there would be ${count}`));
 });
 

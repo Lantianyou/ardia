@@ -928,9 +928,9 @@ impl MacWindowState {
         {
             return interval;
         }
-        let interval = self.display_id().map_or(0.0, |id| {
-            crate::screen_rates::rate_of(id).shortest_interval
-        });
+        let interval = self
+            .display_id()
+            .map_or(0.0, |id| crate::screen_rates::rate_of(id).shortest_interval);
         self.cached_refresh_interval
             .set(Some((generation, interval)));
         interval
@@ -2644,42 +2644,24 @@ impl MacWindow {
     }
 
     pub fn trim_memory_all() {
-        unsafe {
-            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            if app.is_null() {
-                return;
+        for window_state in normal_window_states() {
+            let Some(mut lock) = window_state.try_lock() else {
+                continue;
+            };
+            if lock.closed.load(Ordering::Acquire)
+                || lock.in_frame_callback
+                || lock.in_commit_frame
+                || lock.in_link_step
+            {
+                continue;
             }
-            let windows: *mut AnyObject = msg_send![app, windows];
-            if windows.is_null() {
-                return;
+            let hidden = !lock.is_occlusion_visible()
+                || lock.native_window().isMiniaturized()
+                || !lock.native_window().isVisible();
+            if hidden {
+                lock.park_drawables();
             }
-            let count: NSUInteger = msg_send![windows, count];
-            let mut states = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let window: *mut AnyObject = msg_send![windows, objectAtIndex:i];
-                if let Some(window_state) = normal_window_state(window) {
-                    states.push(window_state);
-                }
-            }
-            for window_state in states {
-                let Some(mut lock) = window_state.try_lock() else {
-                    continue;
-                };
-                if lock.closed.load(Ordering::Acquire)
-                    || lock.in_frame_callback
-                    || lock.in_commit_frame
-                    || lock.in_link_step
-                {
-                    continue;
-                }
-                let hidden = !lock.is_occlusion_visible()
-                    || lock.native_window().isMiniaturized()
-                    || !lock.native_window().isVisible();
-                if hidden {
-                    lock.park_drawables();
-                }
-                lock.renderer.trim_unused_memory();
-            }
+            lock.renderer.trim_unused_memory();
         }
     }
 
@@ -4725,6 +4707,39 @@ unsafe fn window_state_of(window: *mut AnyObject) -> Option<Rc<Mutex<MacWindowSt
             window_state_if_set(&*window)
         } else {
             hosted::window_state(window)
+        }
+    }
+}
+
+fn normal_window_states() -> Vec<Rc<Mutex<MacWindowState>>> {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return Vec::new();
+        }
+        let windows: *mut AnyObject = msg_send![app, windows];
+        if windows.is_null() {
+            return Vec::new();
+        }
+        let count: NSUInteger = msg_send![windows, count];
+        (0..count)
+            .filter_map(|index| {
+                let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
+                normal_window_state(window)
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn push_refresh_intervals() {
+    for window_state in normal_window_states() {
+        let Some(lock) = window_state.try_lock() else {
+            continue;
+        };
+        if let FrameSource::Metal(metal_frames) = &lock.frame_source
+            && (metal_frames.is_attached() || metal_frames.is_in_gesture_mode())
+        {
+            metal_frames.set_refresh_interval(gesture_present::refresh_interval(&lock));
         }
     }
 }

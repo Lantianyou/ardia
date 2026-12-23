@@ -1633,7 +1633,12 @@ extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *m
     report_displays_changed(this);
 }
 
-pub(crate) fn report_displays_changed(delegate: &AnyObject) {
+pub(crate) fn report_rates_changed(delegate: &AnyObject) {
+    report_displays_changed(delegate);
+    crate::window::push_refresh_intervals();
+}
+
+fn report_displays_changed(delegate: &AnyObject) {
     crate::window::bump_display_generation();
     defer_platform_callback(delegate, |state| &mut state.on_displays_changed);
 }
