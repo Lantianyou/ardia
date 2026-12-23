@@ -1,0 +1,34 @@
+id: own-preferences-write-without-bundle-id
+language: rust
+severity: error
+message: "saves to this Mac's own preferences without checking for a bundle ID, so a test that reaches it writes a file into ~/Library/Preferences"
+note: "A process without a bundle ID gets a preferences file named after its executable (#13821). Save only when NSBundle::mainBundle().bundleIdentifier() is Some, or use registerDefaults, which saves nothing."
+files:
+  - third_party/gpui/**/*.rs
+rule:
+  all:
+    - kind: macro_invocation
+    - any:
+        - pattern: 'msg_send![$STORE, $SETTER: $$$REST]'
+        - pattern: 'msg_send![&*$STORE, $SETTER: $$$REST]'
+    - inside:
+        stopBy: end
+        kind: function_item
+        all:
+          - has:
+              stopBy: end
+              kind: let_declaration
+              all:
+                - has:
+                    field: pattern
+                    pattern: $STORE
+                - has:
+                    field: value
+                    regex: '\bstandardUserDefaults\b'
+          - not:
+              has:
+                stopBy: end
+                regex: ^bundleIdentifier$
+constraints:
+  SETTER:
+    regex: ^(set[A-Z]\w*|removeObjectForKey|removePersistentDomainForName)$

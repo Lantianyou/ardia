@@ -1,0 +1,11 @@
+id: own-preferences-write-without-bundle-id
+valid:
+  - "fn save(name: *mut AnyObject, no: *mut AnyObject) { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; if NSBundle::mainBundle().bundleIdentifier().is_some() { let _: () = msg_send![store, setObject: no, forKey: name]; } } }"
+  - "fn read(name: *mut AnyObject) -> bool { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; msg_send![store, boolForKey: name] } }"
+  - "fn register(dict: *mut AnyObject) { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; let _: () = msg_send![store, registerDefaults: dict]; } }"
+  - "fn copy(name: *mut AnyObject, dict: *mut AnyObject) { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; let value: *mut AnyObject = msg_send![store, objectForKey: name]; let _: () = msg_send![dict, setObject: value, forKey: name]; } }"
+invalid:
+  - "fn save(name: *mut AnyObject, no: *mut AnyObject) { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; let _: () = msg_send![store, setObject: no, forKey: name]; } }"
+  - "fn save(name: *mut AnyObject) { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; let _: () = msg_send![store, setBool: Bool::NO, forKey: name]; } }"
+  - "fn save(name: &NSString) { let store: Retained<AnyObject> = unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }; let _: () = unsafe { msg_send![&*store, setInteger: 1isize, forKey: name] }; }"
+  - "fn forget(name: *mut AnyObject) { unsafe { let store: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults]; let _: () = msg_send![store, removeObjectForKey: name]; } }"

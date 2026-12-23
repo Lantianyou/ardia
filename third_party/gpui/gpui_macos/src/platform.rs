@@ -1507,7 +1507,7 @@ extern "C-unwind" fn will_finish_launching(_this: &AnyObject, _: Sel, _: *mut An
         // Adapted from: https://github.com/ghostty-org/ghostty/pull/8625
         let name = ns_string("NSAutoFillHeuristicControllerEnabled");
         let existing_value: *mut AnyObject = msg_send![user_defaults, objectForKey: name];
-        if existing_value.is_null() {
+        if existing_value.is_null() && NSBundle::mainBundle().bundleIdentifier().is_some() {
             let false_value: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: Bool::NO];
             let _: () = msg_send![user_defaults, setObject: false_value, forKey: name];
         }
