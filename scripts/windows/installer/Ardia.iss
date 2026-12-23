@@ -526,6 +526,12 @@ end;
 
 function StagingCleared: Boolean;
 begin
+  Result := RemovedBefore(StagingFolder + '\swap.txt', StagingFolder + '\swap.done', GetTickCount64 + 5000);
+  if not Result then
+  begin
+    Log('Update: the list of files is in use, so the next setup clears the rest');
+    Exit;
+  end;
   DelTree(StagingFolder, True, True, True);
   Result := not DirExists(StagingFolder + '\new') and not DirExists(StagingFolder + '\old') and not DirExists(StagingFolder + '\added');
   if not Result then Log('Update: ' + StagingFolder + ' could not be cleared');
@@ -537,14 +543,14 @@ var
 begin
   Result := True;
   if not DirExists(StagingFolder) then Exit;
-  if FileExists(StagingFolder + '\swap.txt') then
+  if FileExists(StagingFolder + '\swap.txt') and not FileExists(StagingFolder + '\done.txt') then
   begin
     Log('Update: an earlier update stopped halfway, so the old files go back first');
     Names := TStringList.Create;
     try
       ListFiles(StagingFolder + '\old', '', Names);
       ListFiles(StagingFolder + '\added', '', Names);
-      Result := OldFilesBack(Names, Names.Count) and DeleteFile(StagingFolder + '\swap.txt');
+      Result := OldFilesBack(Names, Names.Count);
     finally
       Names.Free;
     end;
@@ -563,7 +569,7 @@ procedure PutNewFilesInPlace;
 var
   Names: TStringList;
   Replaced: Integer;
-  Done, OldKept: Boolean;
+  Done, OldKept, OldComplete: Boolean;
 begin
   if not UpdatesAnInstall then Exit;
   Names := TStringList.Create;
@@ -588,22 +594,24 @@ begin
     if Done then
     begin
       Log('Update: all ' + IntToStr(Replaced) + ' new files are in place');
-      DeleteFile(StagingFolder + '\swap.txt');
+      SaveStringToFile(StagingFolder + '\done.txt', '', False);
       StagingCleared;
       Exit;
     end;
     if (Replaced < Names.Count) and OldKept and not FileExists(ExpandConstant('{app}\') + Names[Replaced]) then Replaced := Replaced + 1;
-    if OldFilesBack(Names, Replaced) then
+    OldComplete := OldFilesBack(Names, Replaced);
+    if OldComplete then
     begin
       Log('Update: the old version is complete again');
-      DeleteFile(StagingFolder + '\swap.txt');
       StagingCleared;
     end;
   finally
     Names.Free;
   end;
   SwapRefused := True;
-  if RelaunchAsked and OldKept then
+  if not OldComplete then
+    Log('Update: the old version is not complete yet, so Ardia stays closed and the next setup finishes the way back')
+  else if RelaunchAsked and OldKept then
     ReopenArdia
   else if RelaunchAsked then
     ReopenAfterBlock(-1);
@@ -658,7 +666,7 @@ begin
   if not InterruptedSwapUndone then
   begin
     Result := InUseText;
-    if RelaunchAsked then ReopenArdia;
+    if RelaunchAsked and not FileExists(StagingFolder + '\swap.txt') then ReopenArdia;
     Exit;
   end;
 #ifdef NeededMB

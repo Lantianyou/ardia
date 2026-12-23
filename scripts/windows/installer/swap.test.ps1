@@ -148,6 +148,9 @@ end;
   if ($script.Split($back).Count -ne 2) { throw "Ardia.iss doesn't put the old files back exactly once" }
   $killedBack = New-Setup "killed-back" $after ($script.Replace($back, "IntToStr(I), Deadline) then begin if Names[I] = 'chrome.dll' then ExitProcess(9); Continue; end;").Replace("function RelaunchAsked: Boolean;", "procedure ExitProcess(Code: Cardinal);`r`n  external 'ExitProcess@kernel32.dll stdcall';`r`n`r`nfunction RelaunchAsked: Boolean;"))
 
+  $limit = "GetTickCount64 + 60000"
+  if ($script.Split($limit).Count -ne 2) { throw "Ardia.iss doesn't limit the way back exactly once" }
+  $impatient = New-Setup "impatient" $after $script.Replace($limit, "GetTickCount64 + 2000")
   $keeps = "    OldKept := KeepOldFiles(Names);"
   if ($script.Split($keeps).Count -ne 2) { throw "Ardia.iss doesn't keep the old files exactly once" }
   $unkept = New-Setup "unkept" $after $script.Replace($keeps, "    OldKept := KeepOldFiles(Names) and (Names.Count < 0);")
@@ -250,6 +253,26 @@ end;
   if ((Get-Installed)["ArdiaApp.dll"] -ne $wanted["ArdiaApp.dll"] -or (Get-Installed)["chrome.dll"] -ne $was["chrome.dll"]) { throw "the setup wasn't killed on the way back" }
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after one killed on the way back"
   Assert-Same $was "a setup that can't install after one killed on the way back"
+  Reset-ToOld
+  $holder = Start-Holder "Ardia.update\swap.txt" "any" 20
+  Assert-Equal (Invoke-Setup $new) 0 "an update whose list is held"
+  if (-not (Test-Path -LiteralPath (Join-Path $staging "swap.txt"))) { throw "the list wasn't held after the update" }
+  Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after an update whose list was held"
+  $holder.WaitForExit()
+  Assert-Equal $holder.ExitCode 0 "the program that holds the list"
+  Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install once the list is free"
+  Assert-Same $wanted "a finished update whose list was held"
+  Reset-ToOld
+
+  Remove-Item -LiteralPath (Join-Path $folder "reopened.txt") -ErrorAction SilentlyContinue
+  $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
+  $holder = Start-Holder "ArdiaApp.dll" "new" 20
+  try { $code = Invoke-Setup $impatient "/NOCLOSEAPPLICATIONS", "/relaunch=1" } finally { $held.Dispose() }
+  Assert-Equal $code 5 "an update that can't go back in time"
+  $holder.WaitForExit()
+  if ((Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -or -not (Test-Path -LiteralPath (Join-Path $staging "swap.txt"))) { throw "an update that can't go back in time opens Ardia or forgets the way back" }
+  Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after one that couldn't go back in time"
+  Assert-Same $was "a setup that can't install after one that couldn't go back in time"
   Write-Host "swap: a way back that is blocked waits, and one that is killed is finished by the next setup"
   Write-Host "swap: after a setup killed halfway, the next one brings the old version back or finishes the new one"
 } finally {
