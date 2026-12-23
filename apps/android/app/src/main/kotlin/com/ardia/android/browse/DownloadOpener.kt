@@ -26,6 +26,7 @@ internal class DownloadOpener(
     private val scope: CoroutineScope,
     private val worker: CoroutineDispatcher,
     private val find: (DownloadRecord) -> Intent?,
+    private val isShown: () -> Boolean,
     private val open: (Intent) -> Unit,
     private val notice: (String) -> Unit,
 ) {
@@ -38,6 +39,7 @@ internal class DownloadOpener(
         waitingFor = record.id
         waiting = scope.launch {
             val found = withContext(worker) { find(record) }
+            if (!isShown()) return@launch
             if (found == null) return@launch notice("This file isn’t in Downloads anymore")
             runCatching { open(found) }.onFailure { notice("No app can open this file") }
         }
@@ -49,11 +51,11 @@ internal class DownloadOpener(
 }
 
 @Composable
-internal fun rememberDownloadOpener(notice: (String) -> Unit, worker: CoroutineDispatcher = lookups): DownloadOpener {
+internal fun rememberDownloadOpener(isShown: () -> Boolean, notice: (String) -> Unit, worker: CoroutineDispatcher = lookups): DownloadOpener {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val opener = remember(context, scope) {
-        DownloadOpener(scope, worker, { viewing(context.contentResolver, it) }, { context.startActivity(it) }, notice)
+        DownloadOpener(scope, worker, { viewing(context.contentResolver, it) }, isShown, { context.startActivity(it) }, notice)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { opener.leave() }
     return opener

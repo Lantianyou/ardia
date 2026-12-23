@@ -11,9 +11,11 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.ardia.android.ui.BrowserOverlay
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import java.time.Duration
@@ -26,6 +28,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,6 +39,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +97,8 @@ class DownloadOpenerTest {
     private val threads = Executors.newSingleThreadExecutor()
     private val notices = mutableListOf<String>()
     private var listShown by mutableStateOf(true)
+    private var library by mutableStateOf<LibrarySection?>(LibrarySection.Downloads)
+    private var listIsAlive = false
     private lateinit var opener: DownloadOpener
     private val report = finished("a", "report.pdf", "application/pdf")
     private val photo = finished("b", "photo.jpg", null)
@@ -106,9 +112,31 @@ class DownloadOpenerTest {
 
     private fun showList(worker: CoroutineDispatcher? = threads.asCoroutineDispatcher()) {
         activity.setContent {
-            if (listShown) opener = if (worker == null) rememberDownloadOpener({ notices += it }) else rememberDownloadOpener({ notices += it }, worker)
+            if (listShown) opener = if (worker == null) rememberDownloadOpener({ true }, { notices += it }) else rememberDownloadOpener({ true }, { notices += it }, worker)
         }
         settle()
+    }
+
+    private fun showLibrary() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val worker = threads.asCoroutineDispatcher()
+        activity.setContent {
+            BrowserOverlay(visible = library != null) {
+                opener = rememberDownloadOpener({ library == LibrarySection.Downloads }, { notices += it }, worker)
+                DisposableEffect(Unit) {
+                    listIsAlive = true
+                    onDispose { listIsAlive = false }
+                }
+            }
+        }
+        settle()
+    }
+
+    private fun closeLibrary() {
+        library = null
+        settle()
+        assertTrue("the list is gone before it has faded out", listIsAlive)
     }
 
     private fun tap(record: DownloadRecord) {
@@ -232,6 +260,39 @@ class DownloadOpenerTest {
             assertEquals(emptyList<Intent>(), opened())
             assertEquals(emptyList<String>(), notices)
         }
+    }
+
+    @Test
+    fun nothingOpensOrIsSaidWhileDownloadsFadesOut() {
+        showLibrary()
+        for (record in listOf(report, finished("c", "gone.txt", null))) {
+            media.answer = CountDownLatch(1)
+            library = LibrarySection.Downloads
+            settle()
+            tap(record)
+            closeLibrary()
+            mediaAnswers()
+            assertEquals(emptyList<Intent>(), opened())
+            assertEquals(emptyList<String>(), notices)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            assertFalse(listIsAlive)
+        }
+    }
+
+    @Test
+    fun aFileStillOpensAfterLeavingDownloadsAndComingStraightBack() {
+        showLibrary()
+        tap(report)
+        closeLibrary()
+        library = LibrarySection.Downloads
+        settle()
+        tap(report)
+        mediaAnswers()
+        assertEquals(listOf("7"), opened().map { it.data?.lastPathSegment })
+        tap(photo)
+        mediaAnswers()
+        assertEquals(listOf("8"), opened().map { it.data?.lastPathSegment })
+        assertEquals(emptyList<String>(), notices)
     }
 
     @Test

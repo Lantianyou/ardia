@@ -598,7 +598,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
     val running by browser.downloads.active.collectAsState()
     var records by remember(revision) { mutableStateOf<List<DownloadRecord>?>(null) }
     val scope = rememberCoroutineScope()
-    val opener = rememberDownloadOpener(browser::notice)
+    val opener = rememberDownloadOpener({ browser.library.value == LibrarySection.Downloads }, browser::notice)
     LaunchedEffect(revision) {
         records = runCatching { browser.store.downloads.list(500u) }.getOrDefault(emptyList())
     }
