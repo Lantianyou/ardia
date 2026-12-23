@@ -76,6 +76,8 @@ class FilterParserTest {
             """/^https:\/\/[0-9a-z]{6,12}\.(?:com|de|in)(?:\/[a-z]{2,10}){1,3}(?:\?id=\d+)?$/${'$'}script,xhr,3p,match-case,from=~edu|~gov,to=com|de|in,ipaddress=/^64\.120\.116\.15[34]$/""",
             """/\/_static\/[a-z0-9]{12}\.js\?nonce=\d+$/${'$'}script,1p,match-case,ipaddress=/^1(72\.104|39\.162)\.\d{3}\.\d{2,3}$/""",
             """/ads[0-9]+/${'$'}header=etag:/^de|css$/""",
+            """/ads[0-9]+/${'$'}_,script,header=etag:/^de|css$/""",
+            """/ads[0-9]+/${'$'}Script,header=etag:/^de|css$/""",
             """/_static/delivery.js?nonce=${'$'}script,1p,header=server:/^openresty\//""",
         )
         for (rule in rules) {
@@ -86,7 +88,7 @@ class FilterParserTest {
         for (url in listOf("https://site.example/index.css", "https://de.site.example/video/player.js", "https://site.example/load.php?modules=codex.styles")) {
             assertFalse(url, engine.blocks(url, "https://site.example/"))
         }
-        for (rule in listOf("""/^https:\/\/ads\.example\/$/""", """/\/(?:ad|de)\/$/${'$'}script,match-case""", """/banner(\/$|\/x)/""", """/ad[${'$'}a-z,]+\.js/""")) {
+        for (rule in listOf("""/^https:\/\/ads\.example\/$/""", """/\/(?:ad|de)\/$/${'$'}script,match-case""", """/banner(\/$|\/x)/""", """/ad[${'$'}ab,]+\.js/""")) {
             assertTrue(rule, FilterParser.parseNetwork(rule) is FilterParser.NetworkParse.Rule)
         }
     }
