@@ -9,11 +9,12 @@ enum Event {
     LinkStopsForUnpresentedDrawables,
     Occlude,
     Reveal,
+    ShownWithoutNotice,
     Park,
     Input,
 }
 
-const EVENTS: [Event; 9] = [
+const EVENTS: [Event; 10] = [
     Event::Invalidate,
     Event::LinkUpdate,
     Event::NestedLinkUpdate,
@@ -21,6 +22,7 @@ const EVENTS: [Event; 9] = [
     Event::LinkStopsForUnpresentedDrawables,
     Event::Occlude,
     Event::Reveal,
+    Event::ShownWithoutNotice,
     Event::Park,
     Event::Input,
 ];
@@ -86,9 +88,10 @@ impl Window {
     }
 
     fn link_update(&mut self, callback_available: bool) {
-        if !(self.attached && !self.paused && self.link_alive && self.visible && !self.parked) {
+        if !(self.attached && !self.paused && self.link_alive && self.visible) {
             return;
         }
+        self.parked = false;
         self.demand.take();
         let drew = callback_available && self.dirty;
         if drew {
@@ -134,6 +137,7 @@ impl Window {
                 self.parked = false;
                 self.restart_link();
             }
+            Event::ShownWithoutNotice => self.visible = true,
             Event::Park => {
                 self.parked = !self.parked;
                 if self.parked {
@@ -149,9 +153,9 @@ impl Window {
                     && self.dirty_inputs >= 2
                     && !self.recovered_this_stall
                     && self.visible
-                    && !self.parked
                 {
                     self.recovered_this_stall = true;
+                    self.parked = false;
                     if self.recovery == Recovery::RestartLinkAndReleaseChrome {
                         self.chrome_bound = false;
                     }
@@ -163,6 +167,7 @@ impl Window {
     }
 
     fn drains_while_typed_into(mut self) -> bool {
+        self.recovered_this_stall = false;
         for _ in 0..4 {
             if !self.dirty {
                 return true;
@@ -186,12 +191,7 @@ fn counterexamples(recovery: Recovery, depth: usize) -> Vec<Vec<Event>> {
             })
             .collect();
         let window = Window::replay(recovery, &path);
-        if window.dirty
-            && window.visible
-            && !window.parked
-            && !window.drains_while_typed_into()
-            && found.len() < 4
-        {
+        if window.dirty && window.visible && !window.drains_while_typed_into() && found.len() < 4 {
             found.push(path);
         }
     }
@@ -205,8 +205,9 @@ fn without_recovery_a_link_that_stops_for_unpresented_drawables_strands_a_dirty_
     assert!(
         stuck
             .iter()
-            .all(|path| path.contains(&Event::MaterialChange)),
-        "only a window in chrome mode can lose its link: {stuck:?}"
+            .all(|path| path.contains(&Event::MaterialChange)
+                || path.contains(&Event::ShownWithoutNotice)),
+        "only chrome mode or a missed notice can lose the link: {stuck:?}"
     );
 }
 

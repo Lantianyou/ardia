@@ -3723,6 +3723,7 @@ impl PlatformWindow for MacWindow {
         }
         let stalled_with = renderer_health::stall_flags(&lock);
         lock.exit_gesture_mode();
+        lock.unpark_drawables();
         lock.deferred_presents.invalidate_geometry();
         lock.renderer.release_chrome_surfaces();
         lock.frame_demand.request();
