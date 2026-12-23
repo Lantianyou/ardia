@@ -151,6 +151,26 @@ pub(crate) fn tab_target(
     Some((surface.window.clone(), window_position(surface, position)))
 }
 
+pub(crate) fn surface_origin(
+    state: &WaylandClientState,
+    surface_id: &ObjectId,
+    window: Option<&WaylandWindowStatePtr>,
+) -> Option<Point<Pixels>> {
+    let surface = state
+        .fast_composition_input_surfaces
+        .surfaces
+        .get(surface_id)?;
+    if window.is_some_and(|window| !surface.window.ptr_eq(window)) {
+        return None;
+    }
+    if let Some(native) = &surface.native
+        && !native.upgrade()?.borrow().visible
+    {
+        return None;
+    }
+    Some(window_position(surface, Point::default()))
+}
+
 fn window_position(surface: &InputSurface, position: Point<Pixels>) -> Point<Pixels> {
     surface
         .native
