@@ -63,6 +63,12 @@ function Get-Installed {
   return $all
 }
 
+function Get-With([hashtable]$files, [string]$name) {
+  $more = $files.Clone()
+  $more[$name] = (Get-FileHash -LiteralPath (Join-Path $folder $name)).Hash
+  return $more
+}
+
 function Assert-Same([hashtable]$expected, [string]$what) {
   $found = Get-Installed
   $wrong = @(@($expected.Keys) + @($found.Keys) | Sort-Object -Unique | Where-Object { $expected[$_] -ne $found[$_] })
@@ -288,10 +294,19 @@ end;
   Assert-Equal (Invoke-Setup $new) 0 "an update whose list is held"
   if (-not (Test-Path -LiteralPath (Join-Path $staging "swap.txt"))) { throw "the list wasn't held after the update" }
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after an update whose list was held"
+  if (-not (Get-Said).Contains("the list of files is in use")) { throw "the list wasn't held any more for the second setup" }
   $holder.WaitForExit()
   Assert-Equal $holder.ExitCode 0 "the program that holds the list"
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install once the list is free"
   Assert-Same $wanted "a finished update whose list was held"
+
+  Reset-ToOld
+  New-Item -ItemType Directory -Force -Path $staging | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $staging "done.txt"), "")
+  $held = [System.IO.File]::Open((Join-Path $staging "done.txt"), "Open", "Read", "Read")
+  try { $code = Invoke-Setup $new } finally { $held.Dispose() }
+  Assert-Equal $code 7 "an update while the mark of an earlier one can't be removed"
+  Assert-Same (Get-With $was "Ardia.update\done.txt") "an update while the mark of an earlier one can't be removed"
   Reset-ToOld
 
   Remove-Item -LiteralPath (Join-Path $folder "reopened.txt") -ErrorAction SilentlyContinue

@@ -533,7 +533,7 @@ begin
     Exit;
   end;
   DelTree(StagingFolder, True, True, True);
-  Result := not DirExists(StagingFolder + '\new') and not DirExists(StagingFolder + '\old') and not DirExists(StagingFolder + '\added');
+  Result := not DirExists(StagingFolder + '\new') and not DirExists(StagingFolder + '\old') and not DirExists(StagingFolder + '\added') and not FileExists(StagingFolder + '\done.txt');
   if not Result then Log('Update: ' + StagingFolder + ' could not be cleared');
 end;
 
@@ -683,7 +683,7 @@ begin
   if not InterruptedSwapUndone then
   begin
     Result := InUseText;
-    if RelaunchAsked and not FileExists(StagingFolder + '\swap.txt') then ReopenArdia;
+    if RelaunchAsked and (not FileExists(StagingFolder + '\swap.txt') or FileExists(StagingFolder + '\done.txt')) then ReopenArdia;
     Exit;
   end;
 #ifdef NeededMB
