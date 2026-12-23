@@ -120,12 +120,12 @@ impl Look {
     pub fn settings(p: &Palette) -> Look {
         Look {
             window: super::theme_section::preview_window_fill(p.dark),
-            bar: p.row_selected,
+            bar: hsla(ardia_theme::tokens::roles(p.dark).row_selected),
             page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
-            closed: Some(p.icon_disabled),
+            closed: Some(hsla(ardia_theme::tokens::roles(p.dark).icon_disabled)),
         }
     }
 
