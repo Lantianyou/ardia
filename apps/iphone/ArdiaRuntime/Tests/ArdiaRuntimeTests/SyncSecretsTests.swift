@@ -360,6 +360,31 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
+  func unreadExpoKey() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let bookmark = try pair(scratch).folderBookmark
+    SyncPairingStore(directory: scratch.paths.sync).remove()
+    let expo: [String: Any] = [
+      "deviceId": device, "enabled": true, "folder": ["bookmark": bookmark.base64EncodedString(), "name": "Ardia Sync"],
+    ]
+    try JSONSerialization.data(withJSONObject: expo)
+      .write(to: scratch.paths.sync.appending(path: LegacySyncPairing.expoFile))
+    try items.write(entropy, to: .expoSyncEntropy(deviceId: device))
+    items.state.withLock { $0.readProblem = .unavailable }
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    #expect(sync.health == .offline)
+    items.state.withLock { $0.readProblem = nil }
+    await sync.cycleNow()
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.session != nil)
+    await runtime.close()
+  }
+
   @Test("The Face ID window closes after five minutes")
   func windowLength() {
     var window = PresenceWindow()

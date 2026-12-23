@@ -159,7 +159,7 @@ public final class SyncCoordinator {
 
   private func migrateLegacy() -> LegacySyncPairing.Outcome {
     LegacySyncPairing.migrate(directory: paths.sync, defaultDeviceName: defaultDeviceName) { deviceId throws(KeychainProblem) in
-      try KeychainItem.expoSyncEntropy(deviceId: deviceId).read()
+      try secrets.items.read(.expoSyncEntropy(deviceId: deviceId))
     }
   }
 
@@ -377,7 +377,7 @@ public final class SyncCoordinator {
   @discardableResult
   public func cycleNow(deadline: Duration? = nil) async -> Bool {
     guard session != nil else {
-      if (pairingUnread && !isConnecting) || health == .folderProblem || health == .offline || health == .connecting {
+      if !isConnecting, pairingUnread || health == .folderProblem || health == .offline || health == .connecting {
         await start()
         return lastCycleSucceeded
       }
