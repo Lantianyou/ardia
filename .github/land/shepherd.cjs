@@ -434,9 +434,21 @@ async function applyStalled(github, repo, pr, plan, previous, core) {
   };
   if (plan.action === "clear") {
     if (pr.labels.includes(STALLED)) await github.rest.issues.removeLabel({ ...params, name: STALLED }).catch(ignoreMissingOrLocked);
-    if (!pr.locked) {
-      const commentId = await stalledCommentId(github, repo, pr.number, previous);
-      if (commentId) await github.rest.issues.deleteComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId }).catch(ignoreMissingOrLocked);
+    if (pr.locked) {
+      core.info(`#${pr.number}: locked, keeping stalled note state until unlocked`);
+      return previous || null;
+    }
+    const commentId = await stalledCommentId(github, repo, pr.number, previous);
+    if (commentId) {
+      try {
+        await github.rest.issues.deleteComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId });
+      } catch (error) {
+        if (isLockedError(error)) {
+          core.info(`#${pr.number}: locked, keeping stalled note state until unlocked`);
+          return previous || { key: "", commentId };
+        }
+        if (error.status !== 404) throw error;
+      }
     }
     core.info(`#${pr.number}: no longer stalled`);
     return null;
@@ -586,14 +598,12 @@ async function wakeLand(github, repo, defaultBranch, target, core, dryRun, now =
       core.warning("land wake: github.rest.actions is unavailable");
       return null;
     }
-    const since = new Date(now - LAND_RUN_STALE_MS).toISOString();
     for (const status of ACTIVE_RUN_STATUSES) {
       const { data } = await actionsApi.listWorkflowRuns({
         owner: repo.owner,
         repo: repo.repo,
         workflow_id: LAND_WORKFLOW,
         status,
-        created: `>=${since}`,
         per_page: LAND_RUN_LIST_PER_PAGE,
       });
       const active = ((data && data.workflow_runs) || []).find((run) => isFreshActiveRun(run, now));
@@ -757,9 +767,10 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     }
     let flagged = pr.labels.includes(STALLED) || Boolean(previous);
     if (plan.action !== "none") {
-      actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
-      flagged = plan.action === "flag";
-      if (!dryRun) {
+      if (dryRun) {
+        actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
+        flagged = plan.action === "flag";
+      } else {
         if (plan.action === "flag" && !pr.labels.includes(STALLED) && !ensuredStalledLabel) {
           ensuredStalledLabel = true;
           await attempt("stalled label", () => ensureLabel(github, repo, STALLED_SPEC));
@@ -768,6 +779,10 @@ async function run({ github, context, core, now = Date.now(), appToken = process
           const next = await applyStalled(github, repo, pr, plan, previous, core);
           if (next) stalledState[pr.number] = next;
           else delete stalledState[pr.number];
+          flagged = plan.action === "flag" ? Boolean(next) : false;
+          if (plan.action === "clear" || next) {
+            actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
+          }
         });
       }
     }

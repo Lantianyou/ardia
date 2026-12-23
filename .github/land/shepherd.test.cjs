@@ -1069,9 +1069,8 @@ test("the shepherd wakes Land when a failed job is re-run (running or passed) or
   );
 });
 
-test("wakeLand ignores zombie in_progress runs older than 90 minutes, passes a created filter, and still yields to fresh runs", async () => {
+test("wakeLand ignores zombie in_progress runs older than 90 minutes, omits created filter for re-runs, and yields to fresh runs", async () => {
   const driftedPr = node({ number: 7, updatedAt: ago(5), contexts: [conventionsNode, mergeNode, greptileNode, gateNode("COMPLETED", "FAILURE")] });
-  const expectedCreated = `>=${new Date(NOW - shepherd.LAND_RUN_STALE_MS).toISOString()}`;
 
   const zombieOnly = fakeGithub({
     pages: [[driftedPr]],
@@ -1084,7 +1083,7 @@ test("wakeLand ignores zombie in_progress runs older than 90 minutes, passes a c
   const listCalls = zombieOnly.calls.filter((call) => call.kind === "listWorkflowRuns");
   assert.deepEqual(listCalls.map((call) => call.params.status), ["in_progress", "queued", "pending"]);
   for (const call of listCalls) {
-    assert.equal(call.params.created, expectedCreated);
+    assert.equal(call.params.created, undefined);
     assert.equal(call.params.per_page, 10);
   }
   assert.deepEqual(
@@ -1104,9 +1103,20 @@ test("wakeLand ignores zombie in_progress runs older than 90 minutes, passes a c
   assert.deepEqual(zombiePlusFresh.calls.filter((call) => call.kind === "dispatch"), []);
   assert.deepEqual(quietBoard.actions, []);
 
+  const freshRerunOfOldRun = fakeGithub({
+    pages: [[driftedPr]],
+    landRuns: [
+      { id: 51154949899, status: "in_progress", created_at: ago(240), run_started_at: ago(5) },
+    ],
+  });
+  const rerunBoard = await shepherd.run({ github: freshRerunOfOldRun, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(freshRerunOfOldRun.calls.filter((call) => call.kind === "dispatch"), []);
+  assert.deepEqual(rerunBoard.actions, []);
+
   assert.equal(shepherd.isFreshActiveRun({ id: 1, created_at: ago(89), run_started_at: ago(89) }, NOW), true);
   assert.equal(shepherd.isFreshActiveRun({ id: 2, created_at: ago(90), run_started_at: ago(90) }, NOW), true);
   assert.equal(shepherd.isFreshActiveRun({ id: 3, created_at: ago(91), run_started_at: ago(91) }, NOW), false);
+  assert.equal(shepherd.isFreshActiveRun({ id: 4, created_at: ago(240), run_started_at: ago(5) }, NOW), true);
 });
 
 test("locked PRs skip stalled notes and 403 issue is locked errors never crash applyStalled or a shepherd run", async () => {
@@ -1132,6 +1142,8 @@ test("locked PRs skip stalled notes and 403 issue is locked errors never crash a
   const racedBoard = await shepherd.run({ github: racedGh, context, core, now: NOW, appToken: "" });
   assert.deepEqual(racedGh.calls.filter((call) => call.kind === "label").map((call) => call.params.issue_number), [13971]);
   assert.equal(racedBoard.state.stalled["13972"], undefined);
+  assert.deepEqual(racedBoard.prs.find((entry) => entry.number === 13972).stalled, []);
+  assert.deepEqual(racedBoard.actions.filter((item) => item.action === "stalled").map((item) => item.number), [13971]);
   assert.ok(racedBoard.state.stalled["13971"].commentId);
 
   const other403 = Object.assign(new Error("API rate limit exceeded"), { status: 403 });
@@ -1145,8 +1157,10 @@ test("locked PRs skip stalled notes and 403 issue is locked errors never crash a
     pages: [[node({ number: 88, locked: true, labels: ["vouch:trusted", "stalled"], updatedAt: ago(2) })]],
     state: boardState({ stalled: { 88: { key: "old", commentId: 42 } } }),
   });
-  await shepherd.run({ github: clearingLocked, context, core, now: NOW, appToken: "" });
+  const clearedLockedBoard = await shepherd.run({ github: clearingLocked, context, core, now: NOW, appToken: "" });
   assert.deepEqual(clearingLocked.calls.filter((call) => ["unlabel", "deleteComment"].includes(call.kind)).map((call) => call.kind), ["unlabel"]);
+  assert.deepEqual(clearedLockedBoard.state.stalled["88"], { key: "old", commentId: 42 });
+  assert.deepEqual(clearedLockedBoard.prs.find((entry) => entry.number === 88).stalled, []);
 });
 
 test("board pagination keeps page-0 defaultBranchRef when a later page transiently returns null, and still rejects missing page-0 defaultBranchRef", async () => {
