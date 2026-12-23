@@ -250,8 +250,9 @@ class BrowserLifetime(unittest.TestCase):
         self.assertIn('WindowHost::ReleaseAllProfileKeepAlives()', section(
             mac, 'void OnEngineShuttingDown()', 'void OnSessionEnding()'))
         idle = (CORE / 'ardiacore_engine_idle_profiles.mm').read_text()
-        self.assertIn('WindowHost::ReleaseProfileKeepAlives(chrome_profile)', section(
-            idle, '- (NSString*)unloadIdleProfile:', '@end'))
+        unload = section(idle, '- (NSString*)unloadIdleProfile:', '@end')
+        self.assertIn('WindowHost::ReleaseProfileKeepAlives(chrome_profile)', unload)
+        self.assertIn('ardia::ReleaseProfileHold(chrome_profile)', unload)
         self.assertIn('PostNonNestableTask', section(
             mac, '- (void)releaseProfile:', '+ (void)allowDesktopCapture:'))
         windows_end = section(desktop, 'void DesktopPrivateSessions::End(', 'void DesktopPrivateSessions::Resume(')

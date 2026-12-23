@@ -5,6 +5,7 @@
 
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
@@ -60,6 +61,7 @@ std::optional<std::string> LinuxProfileHeldOpenBy(Profile* profile) {
 std::string ReleaseLinuxIdleProfile(Profile* profile) {
   base::WeakPtr<Profile> weak = profile ? profile->GetWeakPtr() : nullptr;
   if (weak && !weak->ShutdownStarted() && g_browser_process && g_browser_process->profile_manager()) {
+    ardia::ReleaseProfileHold(weak.get());
     g_browser_process->profile_manager()->ClearFirstBrowserWindowKeepAlive(weak.get());
   }
   return !weak || weak->ShutdownStarted() ? "released" : "pending";

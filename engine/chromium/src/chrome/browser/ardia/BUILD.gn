@@ -236,6 +236,7 @@ source_set("ardia") {
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/policy",
     "//chrome/browser/printing",
+    "//chrome/browser/profiles/keep_alive",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/search_engines",
     "//chrome/browser/sessions",
@@ -349,7 +350,6 @@ source_set("ardia") {
     deps += [
       ":engine_dispatch_registry",
       "//chrome/browser:shell_integration",
-      "//chrome/browser/profiles/keep_alive",
       "//components/dbus",
       "//dbus",
       "//ui/aura",

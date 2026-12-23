@@ -28,6 +28,7 @@ class ProfileDeletionHost {
 bool IsProfileDeletionPending(const base::FilePath& path);
 void LoadProfileUnlessDeleted(const base::FilePath& path,
                               base::OnceCallback<void(Profile*)> done);
+void ReleaseProfileHold(const Profile* profile);
 
 class ProfileDeletionParts : public ChromeBrowserMainExtraParts {
  public:
@@ -35,6 +36,7 @@ class ProfileDeletionParts : public ChromeBrowserMainExtraParts {
   ~ProfileDeletionParts() override;
 
   void PreProfileInit() override;
+  void PostProfileInit(Profile* profile, bool is_initial_profile) override;
   void PostMainMessageLoopRun() override;
 
  private:

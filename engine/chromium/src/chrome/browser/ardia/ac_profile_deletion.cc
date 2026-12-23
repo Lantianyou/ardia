@@ -21,7 +21,10 @@
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -50,6 +53,7 @@ struct Deletions {
   std::set<base::FilePath> pending;
   std::map<base::FilePath, std::vector<ProfileDeletionDone>> running;
   std::map<base::FilePath, std::vector<base::OnceClosure>> loading;
+  std::vector<std::unique_ptr<ScopedProfileKeepAlive>> holds;
 };
 
 Deletions& State() {
@@ -181,6 +185,7 @@ void DeleteSaved(base::FilePath path) {
   }
   ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
   if (Profile* loaded = manager->GetProfileByPath(path)) {
+    ReleaseProfileHold(loaded);
     State().host->ReleaseProfile(loaded);
   }
   if (manager->GetProfileByPath(path)) {
@@ -289,6 +294,12 @@ void LoadProfileUnlessDeleted(const base::FilePath& path,
       path, base::BindOnce(&FinishLoading, path, std::move(done)));
 }
 
+void ReleaseProfileHold(const Profile* profile) {
+  std::erase_if(State().holds, [profile](const auto& hold) {
+    return hold->profile() == profile;
+  });
+}
+
 ProfileDeletionParts::ProfileDeletionParts(
     std::unique_ptr<ProfileDeletionHost> host) {
   State().host = std::move(host);
@@ -321,7 +332,23 @@ void ProfileDeletionParts::PreProfileInit() {
                         base::BindRepeating(&KeepUntilGone));
 }
 
+void ProfileDeletionParts::PostProfileInit(Profile* profile,
+                                           bool is_initial_profile) {
+  const bool starts_ardia =
+      is_initial_profile ||
+      profile->GetBaseName() == ProfileManager::GetInitialProfileDir();
+  if (!starts_ardia || !profile->IsRegularProfile() ||
+      IsProfileDeletionPending(profile->GetPath())) {
+    return;
+  }
+  if (auto hold = ScopedProfileKeepAlive::TryAcquire(
+          profile, ProfileKeepAliveOrigin::kBackgroundMode)) {
+    State().holds.push_back(std::move(hold));
+  }
+}
+
 void ProfileDeletionParts::PostMainMessageLoopRun() {
+  State().holds.clear();
   deleted_profiles_.Reset();
   State().host.reset();
 }

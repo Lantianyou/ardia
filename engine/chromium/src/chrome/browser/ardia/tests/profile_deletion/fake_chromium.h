@@ -295,7 +295,20 @@ class PrefChangeRegistrar {
   PrefService* service_ = nullptr;
 };
 
-class Profile {};
+enum class ProfileKeepAliveOrigin { kWaitingForFirstBrowserWindow, kBrowserWindow, kBackgroundMode, kProfileDeletionProcess };
+class Profile {
+ public:
+  explicit Profile(base::FilePath path) : path_(std::move(path)) {}
+  base::FilePath GetPath() const { return path_; }
+  base::FilePath GetBaseName() const { return path_.BaseName(); }
+  bool IsRegularProfile() const { return fake::Setting("FAKE_PRIVATE").empty(); }
+
+  std::map<ProfileKeepAliveOrigin, int> keep_alives{{ProfileKeepAliveOrigin::kWaitingForFirstBrowserWindow, 1}};
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+ private:
+  base::FilePath path_;
+};
 class ProfileAttributesEntry {
  public:
   explicit ProfileAttributesEntry(base::FilePath path) : path_(std::move(path)) {}
@@ -345,16 +358,27 @@ class ProfileManager {
   bool IsAllowedProfilePath(const base::FilePath& path) const { return path.DirName() == folder_; }
   ProfileAttributesStorage& GetProfileAttributesStorage() { return storage_; }
   DeleteProfileHelper& GetDeleteProfileHelper() { return helper_; }
-  Profile* GetProfileByPath(const base::FilePath& path) { return loaded.contains(path) ? &profile_ : nullptr; }
+  Profile* GetProfileByPath(const base::FilePath& path) {
+    const auto found = loaded.find(path);
+    return found == loaded.end() ? nullptr : found->second.get();
+  }
+  Profile* Load(const base::FilePath& path) {
+    return loaded.emplace(path, std::make_unique<Profile>(path)).first->second.get();
+  }
+  bool AddKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin);
+  void RemoveKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin);
+  void ClearFirstBrowserWindowKeepAlive(Profile* profile);
   void CreateProfileAsync(const base::FilePath& path, base::OnceCallback<void(Profile*)> done);
 
-  std::set<base::FilePath> loaded;
+  std::map<base::FilePath, std::unique_ptr<Profile>> loaded;
+  std::function<void(Profile*)> added;
 
  private:
   base::FilePath folder_;
   ProfileAttributesStorage storage_;
+  void UnloadIfNoKeepAlive(Profile* profile);
+
   DeleteProfileHelper helper_;
-  Profile profile_;
 };
 struct BrowserProcess {
   PrefService* local_state() { return state; }
@@ -363,6 +387,33 @@ struct BrowserProcess {
   ProfileManager* manager;
 };
 inline BrowserProcess* g_browser_process = nullptr;
+
+class ScopedProfileKeepAlive {
+ public:
+  static std::unique_ptr<ScopedProfileKeepAlive> TryAcquire(Profile* profile, ProfileKeepAliveOrigin origin) {
+    if (!g_browser_process->manager->AddKeepAlive(profile, origin)) {
+      return nullptr;
+    }
+    return std::unique_ptr<ScopedProfileKeepAlive>(new ScopedProfileKeepAlive(profile, origin));
+  }
+  ~ScopedProfileKeepAlive() {
+    fake::Post(0, [profile = profile_, alive = alive_, origin = origin_] {
+      if (alive.expired()) {
+        std::abort();
+      }
+      g_browser_process->manager->RemoveKeepAlive(profile, origin);
+    });
+  }
+  Profile* profile() { return alive_.expired() ? nullptr : profile_; }
+
+ private:
+  ScopedProfileKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin)
+      : profile_(profile), alive_(profile->alive), origin_(origin) {}
+
+  Profile* profile_;
+  std::weak_ptr<bool> alive_;
+  ProfileKeepAliveOrigin origin_;
+};
 
 namespace profiles {
 inline void SetLastUsedProfile(const base::FilePath& folder) {
@@ -414,12 +465,49 @@ inline void DeleteProfileHelper::MaybeScheduleProfileForDeletion(const base::Fil
   if (fake::Setting("FAKE_PAGE_STAYS") == "1") {
     return;
   }
-  fake::Post(0.5, [path] {
+  Profile* profile = g_browser_process->manager->GetProfileByPath(path);
+  std::shared_ptr<ScopedProfileKeepAlive> deleting =
+      ScopedProfileKeepAlive::TryAcquire(profile, ProfileKeepAliveOrigin::kProfileDeletionProcess);
+  fake::Post(0.5, [path, profile, deleting] {
     MarkProfileDirectoryForDeletion(path);
     g_browser_process->manager->GetProfileAttributesStorage().RemoveProfile(path);
-    g_browser_process->manager->loaded.erase(path);
-    NukeProfileFromDisk(path, {});
+    g_browser_process->manager->ClearFirstBrowserWindowKeepAlive(profile);
   });
+}
+inline bool ProfileManager::AddKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin) {
+  if (!profile->IsRegularProfile()) {
+    std::abort();
+  }
+  const auto held = [](const auto& entry) { return entry.second > 0; };
+  if (std::ranges::none_of(profile->keep_alives, held)) {
+    return false;
+  }
+  ++profile->keep_alives[origin];
+  if (origin == ProfileKeepAliveOrigin::kBrowserWindow) {
+    ClearFirstBrowserWindowKeepAlive(profile);
+  }
+  return true;
+}
+inline void ProfileManager::RemoveKeepAlive(Profile* profile, ProfileKeepAliveOrigin origin) {
+  if (--profile->keep_alives.at(origin) < 0) {
+    std::abort();
+  }
+  UnloadIfNoKeepAlive(profile);
+}
+inline void ProfileManager::ClearFirstBrowserWindowKeepAlive(Profile* profile) {
+  if (std::exchange(profile->keep_alives[ProfileKeepAliveOrigin::kWaitingForFirstBrowserWindow], 0) != 0) {
+    UnloadIfNoKeepAlive(profile);
+  }
+}
+inline void ProfileManager::UnloadIfNoKeepAlive(Profile* profile) {
+  if (std::ranges::any_of(profile->keep_alives, [](const auto& entry) { return entry.second > 0; })) {
+    return;
+  }
+  const base::FilePath path = profile->GetPath();
+  loaded.erase(path);
+  if (IsProfileDirectoryMarkedForDeletion(path)) {
+    NukeProfileFromDisk(path, {});
+  }
 }
 inline void DeleteProfileHelper::CleanUpDeletedProfiles() {
   const base::ListValue listed = g_browser_process->state->deleted;
@@ -437,8 +525,12 @@ inline void ProfileManager::CreateProfileAsync(const base::FilePath& path, base:
     std::filesystem::create_directories(path.value());
     std::ofstream(path.value() + "/Preferences") << "{}";
     g_browser_process->state->recorded.insert(path);
-    loaded.insert(path);
-    done.Run(&profile_);
+    Profile* profile = GetProfileByPath(path);
+    if (!profile) {
+      profile = Load(path);
+      added(profile);
+    }
+    done.Run(profile);
   });
 }
 
@@ -446,6 +538,7 @@ class ChromeBrowserMainExtraParts {
  public:
   virtual ~ChromeBrowserMainExtraParts() = default;
   virtual void PreProfileInit() {}
+  virtual void PostProfileInit(Profile*, bool) {}
   virtual void PostMainMessageLoopRun() {}
 };
 

@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
   g_browser_process = &process;
 
   ardia::ProfileDeletionParts parts(step == "hostless" ? nullptr : std::make_unique<Host>());
+  manager.added = [&parts](Profile* profile) { parts.PostProfileInit(profile, false); };
   parts.PreProfileInit();
   manager.GetDeleteProfileHelper().CleanUpDeletedProfiles();
 
@@ -49,7 +50,58 @@ int main(int argc, char** argv) {
     fake::RunUntil(3);
   }
   if (step == "loaded") {
-    manager.loaded.insert(path);
+    manager.Load(path);
+  }
+  auto close_last_window = [&manager](const base::FilePath& closing) {
+    { auto window = ScopedProfileKeepAlive::TryAcquire(manager.GetProfileByPath(closing), ProfileKeepAliveOrigin::kBrowserWindow); }
+    fake::RunUntilIdle();
+  };
+  auto say = [&manager](const base::FilePath& asked) {
+    std::printf("%s %s\n", asked.BaseName().value().c_str(), manager.GetProfileByPath(asked) ? "loaded" : "unloaded");
+  };
+  if (step == "windows" || step == "idle" || step == "started" || step == "private") {
+    parts.PostProfileInit(manager.Load(path), true);
+  }
+  if (step == "private") {
+    ardia::ReleaseProfileHold(manager.GetProfileByPath(path));
+    say(path);
+    return 0;
+  }
+  if (step == "started") {
+    close_last_window(path);
+    say(path);
+  }
+  if (step == "windows") {
+    std::vector<base::FilePath> opened{path};
+    for (int i = 4; i < argc; ++i) {
+      opened.push_back(data.Append(base::FilePath(argv[i])));
+      ardia::LoadProfileUnlessDeleted(opened.back(), [](Profile*) {});
+      fake::RunUntilIdle();
+    }
+    for (const base::FilePath& each : opened) {
+      close_last_window(each);
+      say(each);
+    }
+    parts.PostMainMessageLoopRun();
+    fake::RunUntilIdle();
+    std::puts("quit");
+    for (const base::FilePath& each : opened) {
+      say(each);
+    }
+    return 0;
+  }
+  if (step == "idle") {
+    close_last_window(path);
+    say(path);
+    ardia::ReleaseProfileHold(manager.GetProfileByPath(path));
+    say(path);
+    fake::RunUntilIdle();
+    say(path);
+    load("again");
+    fake::RunUntilIdle();
+    close_last_window(path);
+    say(path);
+    return 0;
   }
   if (step == "loading") {
     load("early");

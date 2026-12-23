@@ -160,6 +160,28 @@ class ProfileDeletionTests(unittest.TestCase):
         self.run_app("launch")
         self.assert_only_work_is_gone()
 
+    def test_the_startup_profile_and_default_outlive_their_last_window_until_quit(self):
+        self.assertEqual(self.run_app("windows", "Default", "Profile work"),
+                         ["Default loaded", "Profile work unloaded", "quit", "Default unloaded", "Profile work unloaded"])
+        self.assertEqual(self.run_app("windows", "Profile work", "Default", "Profile work2"),
+                         ["Profile work loaded", "Default loaded", "Profile work2 unloaded",
+                          "quit", "Profile work unloaded", "Default unloaded", "Profile work2 unloaded"])
+
+    def test_a_held_startup_profile_is_deleted_in_the_same_session(self):
+        self.assertEqual(self.run_app("started", "Profile work"),
+                         ["Profile work loaded", "released", "gone", "after kept shut"])
+        self.assert_only_work_is_gone()
+
+    def test_a_released_startup_profile_unloads_and_is_not_held_when_it_loads_again(self):
+        self.assertEqual(self.run_app("idle", "Profile work"),
+                         ["Profile work loaded", "Profile work loaded", "Profile work unloaded", "again loaded", "Profile work unloaded"])
+
+    def test_a_private_or_pending_startup_profile_is_not_held(self):
+        self.assertEqual(self.run_app("private", "Profile work", FAKE_PRIVATE="1"), ["Profile work loaded"])
+        locked = {"FAKE_LOCKED": "Profile work", "FAKE_LOCKED_FOR": "1e9"}
+        self.run_app("delete", "Profile work", **locked)
+        self.assertEqual(self.run_app("windows", "Profile work", **locked)[0], "Profile work unloaded")
+
 
 class ProfileDeletionWiringTests(unittest.TestCase):
     def setUp(self):
@@ -194,6 +216,12 @@ class ProfileDeletionWiringTests(unittest.TestCase):
                              "std::make_unique<ProfileDeletionParts>(", "ardiacore::LinuxProfileDeletionHost()")
         self.assert_in_order((self.linux / "ac_linux_app_host.cc").read_text(), "class LinuxDeletionHost : public ardia::ProfileDeletionHost",
                              "TheHost().ForgetProfile(profile);")
+
+    def test_an_idle_unload_releases_the_startup_hold_first(self):
+        self.assert_in_order((self.core / "ardiacore_engine_idle_profiles.mm").read_text(), "- (NSString*)unloadIdleProfile:",
+                             "ardia::ReleaseProfileHold(chrome_profile);", "ClearFirstBrowserWindowKeepAlive(weak.get());")
+        self.assert_in_order((self.linux / "ac_linux_idle_profile_engine.cc").read_text(), "std::string ReleaseLinuxIdleProfile(",
+                             "ardia::ReleaseProfileHold(weak.get());", "ClearFirstBrowserWindowKeepAlive(weak.get());")
 
     def test_every_host_loads_profiles_through_the_check(self):
         retired = self.linux / "ac_linux_profile_service.cc"

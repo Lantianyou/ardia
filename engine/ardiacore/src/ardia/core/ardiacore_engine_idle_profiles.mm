@@ -7,6 +7,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_core_service.h"
@@ -198,6 +199,7 @@ base::expected<IdleBrowsers, const char*> IdleBrowsersOf(
     return @"busy";
   }
   base::WeakPtr<Profile> weak = chrome_profile->GetWeakPtr();
+  ardia::ReleaseProfileHold(chrome_profile);
   ardiacore::WindowHost::ReleaseProfileKeepAlives(chrome_profile);
   for (const base::WeakPtr<BrowserWindowInterface>& window : *idle) {
     if (window) {
