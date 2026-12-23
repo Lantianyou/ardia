@@ -2,6 +2,7 @@
 #define ARDIA_LINUX_AC_LINUX_WAYLAND_KEYS_H_
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -17,20 +18,24 @@ class ClaimedKeys {
   static constexpr uint32_t kLiveForMs = 10000;
   static constexpr size_t kMostKept = 1024;
 
-  void Claim(uint32_t time, uint32_t key) {
-    claims_.emplace_back(time, key);
-    std::erase_if(claims_, [time](const std::pair<uint32_t, uint32_t>& claim) {
-      return static_cast<uint32_t>(time - claim.first) > kLiveForMs &&
-             static_cast<uint32_t>(claim.first - time) > kLiveForMs;
-    });
+  void Claim(uint32_t time, uint32_t key) { Claim(time, key, NowMs()); }
+
+  void Claim(uint32_t time, uint32_t key, int64_t now_ms) {
+    Prune(now_ms, time);
+    claims_.push_back(Entry{time, key, now_ms});
     while (claims_.size() > kMostKept) {
       claims_.pop_front();
     }
   }
 
-  bool Take(uint32_t time, uint32_t key) {
-    const auto found =
-        std::find(claims_.begin(), claims_.end(), std::make_pair(time, key));
+  bool Take(uint32_t time, uint32_t key) { return Take(time, key, NowMs()); }
+
+  bool Take(uint32_t time, uint32_t key, int64_t now_ms) {
+    Prune(now_ms, std::nullopt);
+    const auto found = std::find_if(
+        claims_.begin(), claims_.end(), [time, key](const Entry& claim) {
+          return claim.time == time && claim.key == key;
+        });
     if (found == claims_.end()) {
       return false;
     }
@@ -42,7 +47,39 @@ class ClaimedKeys {
   size_t size() const { return claims_.size(); }
 
  private:
-  std::deque<std::pair<uint32_t, uint32_t>> claims_;
+  struct Entry {
+    uint32_t time = 0;
+    uint32_t key = 0;
+    int64_t recorded_at_ms = 0;
+  };
+
+  static int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+
+  static bool ExpiredByMonotonicClock(int64_t recorded_at_ms, int64_t now_ms) {
+    return now_ms > recorded_at_ms &&
+           static_cast<uint64_t>(now_ms) -
+               static_cast<uint64_t>(recorded_at_ms) >
+               kLiveForMs;
+  }
+
+  static bool ExpiredByEventTime(uint32_t recorded_time, uint32_t event_time) {
+    return recorded_time != 0 && event_time != 0 &&
+           static_cast<uint32_t>(event_time - recorded_time) > kLiveForMs &&
+           static_cast<uint32_t>(recorded_time - event_time) > kLiveForMs;
+  }
+
+  void Prune(int64_t now_ms, std::optional<uint32_t> event_time) {
+    std::erase_if(claims_, [now_ms, event_time](const Entry& claim) {
+      return ExpiredByMonotonicClock(claim.recorded_at_ms, now_ms) ||
+             (event_time && ExpiredByEventTime(claim.time, *event_time));
+    });
+  }
+
+  std::deque<Entry> claims_;
 };
 
 class WantedKeyboardPages {

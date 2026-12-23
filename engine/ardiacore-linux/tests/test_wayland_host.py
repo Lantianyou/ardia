@@ -534,6 +534,46 @@ int main() {
         text_input = added_lines(text, 'ui/ozone/platform/wayland/host/zwp_text_input_v3.cc')
         self.assertEqual(text_input.count('WaylandHostedWindow::OnHostedTextInputFocus('), 2)
 
+    def test_unfocused_wayland_key_claims_are_not_retained_and_focus_loss_clears_stale_claims(self):
+        app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        claim_branch = app_host[app_host.index('if (verb == "keyboard.claim") {'):]
+        claim_branch = claim_branch[:claim_branch.index('\n    }\n')]
+        self.assertIn('HasFocusedWaylandSurface()', claim_branch)
+        self.assertLess(claim_branch.index('HasFocusedWaylandSurface()'),
+                        claim_branch.index('ClaimWaylandKey('))
+
+        has_focus = app_host[app_host.index('bool HasFocusedWaylandSurface() const {'):]
+        has_focus = has_focus[:has_focus.index('\n  }\n')]
+        self.assertIn('WaylandPageHasKeyboardFocus(browser)', has_focus)
+        self.assertIn('WaylandNativeHasKeyboardFocus(', has_focus)
+
+        drop_claims = app_host[app_host.index('void DropWaylandKeyClaimsWithoutFocus() {'):]
+        drop_claims = drop_claims[:drop_claims.index('\n  }\n')]
+        self.assertIn('!HasFocusedWaylandSurface()', drop_claims)
+        self.assertIn('ClearWaylandKeyClaims()', drop_claims)
+
+        keyboard = app_host[app_host.index('bool SetNativeKeyboard('):]
+        keyboard = keyboard[:keyboard.index('\n  }\n')]
+        self.assertEqual(keyboard.count('DropWaylandKeyClaimsWithoutFocus();'), 2)
+
+        hide = app_host[app_host.index('void HidePage('):app_host.index('bool PlacePage(')]
+        self.assertIn('DropWaylandKeyClaimsWithoutFocus();', hide)
+
+        give_ext = app_host[app_host.index('bool GiveExtensionViewKeyboard('):]
+        give_ext = give_ext[:give_ext.index('\n  }\n')]
+        self.assertIn('DropWaylandKeyClaimsWithoutFocus();', give_ext)
+
+        close_ext = app_host[app_host.index('void ExtensionViewClosed('):]
+        close_ext = close_ext[:close_ext.index('\n  }\n')]
+        self.assertIn('DropWaylandKeyClaimsWithoutFocus();', close_ext)
+
+        wayland_host = (LINUX / 'ac_linux_wayland_host.cc').read_text()
+        self.assertIn('bool WaylandNativeHasKeyboardFocus(gfx::NativeWindow native)', wayland_host)
+        self.assertIn('void ClearWaylandKeyClaims()', wayland_host)
+        clear_body = wayland_host[wayland_host.index('void ClearWaylandKeyClaims()'):]
+        clear_body = clear_body[:clear_body.index('\n}\n')]
+        self.assertIn('Claims().Clear();', clear_body)
+
 
 if __name__ == '__main__':
     unittest.main()

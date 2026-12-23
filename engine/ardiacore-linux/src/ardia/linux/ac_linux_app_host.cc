@@ -248,6 +248,7 @@ using linux_app::DeviceScaleForBrowser;
 using linux_app::FocusedX11Window;
 using linux_app::FocusX11PageWindow;
 using linux_app::ClaimWaylandKey;
+using linux_app::ClearWaylandKeyClaims;
 using linux_app::ForgetWaylandHost;
 using linux_app::FormatDecimalUint64;
 using linux_app::FrameRect;
@@ -288,6 +289,7 @@ using linux_app::WaylandHooks;
 using linux_app::ValidPagePlacement;
 using linux_app::WaylandHostFromSurface;
 using linux_app::WaylandPageAttachedTo;
+using linux_app::WaylandNativeHasKeyboardFocus;
 using linux_app::WaylandPageHasKeyboardFocus;
 using linux_app::WaylandPageSurfaceOf;
 using linux_app::WaylandSurfaceOfNative;
@@ -1049,6 +1051,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     wanted_keyboard_pages_.ForgetWindow(window_handle);
     ForgetWaylandHost(window_handle);
+    DropWaylandKeyClaimsWithoutFocus();
     attached_windows_.Detach(window_handle);
     extension_windows_.WindowDetached(window_handle);
   }
@@ -2114,6 +2117,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ++hosted.focus_generation;
     if (IsRunningOnWayland()) {
       HideWaylandPage(browser, !hosted.app_owned_placement || reparent_to_root);
+      DropWaylandKeyClaimsWithoutFocus();
       return;
     }
     const uint32_t xid = X11WindowOf(browser);
@@ -2487,10 +2491,36 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (request == KeyboardRequest::kReleaseOtherPagesUntilShown) {
       ReleasePageKeyboards(window_handle, target);
+      DropWaylandKeyClaimsWithoutFocus();
       return true;
     }
     ReleasePageKeyboards(window_handle, nullptr);
+    DropWaylandKeyClaimsWithoutFocus();
     return page == 0;
+  }
+
+  bool HasFocusedWaylandSurface() const {
+    if (!IsRunningOnWayland()) {
+      return false;
+    }
+    for (const auto& [browser, hosted] : hosted_) {
+      if (WaylandPageHasKeyboardFocus(browser)) {
+        return true;
+      }
+    }
+    for (const auto& [key, extension_view] : extension_views_) {
+      if (extension_view.view &&
+          WaylandNativeHasKeyboardFocus(extension_view.view->native_window())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void DropWaylandKeyClaimsWithoutFocus() {
+    if (!HasFocusedWaylandSurface()) {
+      ClearWaylandKeyClaims();
+    }
   }
 
   bool GiveExtensionViewKeyboard(HostedExtensionView& extension_view,
@@ -2499,6 +2529,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ReleasePageKeyboards(window_handle, nullptr);
     ReleaseExtensionViewKeyboards(window_handle, &extension_view);
     if (extension_view.parent != window_handle || !extension_view.attached) {
+      DropWaylandKeyClaimsWithoutFocus();
       return false;
     }
     SetWaylandNativeKeyboard(extension_view.view->native_window(), true);
@@ -3232,6 +3263,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                     .Set("name", "windowClose")
                     .Set("data", base::DictValue()));
     extension_views_.erase(found);
+    DropWaylandKeyClaimsWithoutFocus();
   }
 
   void CloseExtensionViewsOf(uint64_t window_handle) {
@@ -3358,7 +3390,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendError("bad arguments");
         return;
       }
-      ClaimWaylandKey(static_cast<uint32_t>(*time), static_cast<uint32_t>(*key));
+      if (HasFocusedWaylandSurface()) {
+        ClaimWaylandKey(static_cast<uint32_t>(*time),
+                        static_cast<uint32_t>(*key));
+      }
       reply.SendDict(OkDict());
       return;
     }

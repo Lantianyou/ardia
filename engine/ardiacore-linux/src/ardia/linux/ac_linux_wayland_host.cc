@@ -357,8 +357,22 @@ bool WaylandPageHasKeyboardFocus(BrowserWindowInterface* browser) {
 #endif
 }
 
+bool WaylandNativeHasKeyboardFocus(gfx::NativeWindow native) {
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+  const gfx::AcceleratedWidget widget = WidgetOfNative(native);
+  return widget != gfx::kNullAcceleratedWidget &&
+         ui::ArdiaWaylandHostedHasKeyboardFocus(widget);
+#else
+  return false;
+#endif
+}
+
 void ClaimWaylandKey(uint32_t time, uint32_t key) {
   Claims().Claim(time, key);
+}
+
+void ClearWaylandKeyClaims() {
+  Claims().Clear();
 }
 
 void InstallWaylandHooks(const WaylandHooks& hooks) {

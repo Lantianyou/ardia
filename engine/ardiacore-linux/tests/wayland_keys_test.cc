@@ -79,6 +79,49 @@ void TestTypingAfterTheChromeTakesTheKeyboardNeverReachesThePage() {
   assert(claims.size() == 0);
 }
 
+void TestZeroTimestampClaimsExpireByMonotonicClock() {
+  ClaimedKeys claims;
+  claims.Claim(0, 1, 1000);
+  assert(claims.Take(0, 1, 1000 + ClaimedKeys::kLiveForMs));
+  assert(claims.size() == 0);
+
+  claims.Claim(0, 1, 1000);
+  assert(!claims.Take(0, 1, 1001 + ClaimedKeys::kLiveForMs));
+  assert(claims.size() == 0);
+
+  claims.Claim(0, 1, 1000);
+  claims.Claim(0, 2, 1001 + ClaimedKeys::kLiveForMs);
+  assert(claims.size() == 1);
+  assert(!claims.Take(0, 1, 1001 + ClaimedKeys::kLiveForMs));
+  assert(claims.Take(0, 2, 1001 + ClaimedKeys::kLiveForMs));
+
+  claims.Claim(0, 1, 1000);
+  claims.Claim(50000, 2, 1005);
+  assert(claims.size() == 2);
+  assert(claims.Take(0, 1, 1005));
+  assert(claims.Take(50000, 2, 1005));
+
+  claims.Claim(50000, 2, 1000);
+  claims.Claim(0, 1, 1005);
+  assert(claims.size() == 2);
+  assert(claims.Take(50000, 2, 1005));
+  assert(claims.Take(0, 1, 1005));
+
+  claims.Claim(0, 1, 1000);
+  claims.Claim(0, 1, 1050);
+  assert(claims.Take(0, 1, 1001 + ClaimedKeys::kLiveForMs));
+  assert(!claims.Take(0, 1, 1001 + ClaimedKeys::kLiveForMs));
+  assert(claims.size() == 0);
+
+  claims.Claim(0, 1, -10);
+  assert(!claims.Take(0, 1, static_cast<int64_t>(ClaimedKeys::kLiveForMs) - 9));
+  assert(claims.size() == 0);
+
+  claims.Claim(0, 1, 1000);
+  assert(claims.Take(0, 1, 500));
+  assert(claims.size() == 0);
+}
+
 void TestPageNoticesKeepOrderAndDropRepeatedFocus() {
   PageNotices notices;
   notices.Push(0, false);
@@ -249,6 +292,7 @@ int main() {
   TestLiveClaimsAreNeverEvictedByCount();
   TestStaleClaimsExpireAcrossTheClockWrap();
   TestTypingAfterTheChromeTakesTheKeyboardNeverReachesThePage();
+  TestZeroTimestampClaimsExpireByMonotonicClock();
   TestPageNoticesKeepOrderAndDropRepeatedFocus();
   TestACommittedPageKeepsOnlyItsNewestPlacement();
   TestACommitNoticeNeverSwallowsTheFocusNoticeAfterIt();
