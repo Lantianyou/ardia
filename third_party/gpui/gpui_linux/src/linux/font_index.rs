@@ -732,31 +732,68 @@ mod tests {
         check_matches(systems([full, scan.database]));
     }
 
+    fn text_systems(root: &Path) -> [CosmicTextSystem; 2] {
+        load(root);
+        let texts = systems([full_scan(root), load(root).0])
+            .map(|system| CosmicTextSystem::with_font_system(system, "Ardia Test Primary"));
+        assert_eq!(opened(root), Vec::<String>::new());
+        texts
+    }
+
+    #[track_caller]
+    fn check_layout(texts: &[CosmicTextSystem; 2], text: &str, len: usize, font: &gpui::Font) {
+        let [full, indexed] = texts.each_ref().map(|system| {
+            let font_id = system.font_id(font).unwrap();
+            let line = system.layout_line(text, px(14.), &[FontRun { len, font_id }]);
+            format!("{line:?}")
+        });
+        assert_eq!(full, indexed, "{text:?} at {:?}", font.weight);
+    }
+
     #[test]
     fn text_is_drawn_with_the_same_fonts_and_opens_no_others() {
-        let root = fixture();
-        load(root.path());
-        let texts = systems([full_scan(root.path()), load(root.path()).0])
-            .map(|system| CosmicTextSystem::with_font_system(system, "Ardia Test Primary"));
-        assert_eq!(opened(root.path()), Vec::<String>::new());
         let fonts = [FontWeight::NORMAL, FontWeight::SEMIBOLD, FontWeight::BOLD].map(|weight| {
             let mut font = gpui::font("Ardia Test Primary");
             font.weight = weight;
             font
         });
+        let family = ["Primary", "Several"];
+        let regular = ["Mono", "Primary", "Several"];
+        let mut opened_others = Vec::new();
+        for font in &fonts {
+            for (text, len, may_open) in [
+                ("", 0, &regular[..]),
+                (" ", 1, &family[..]),
+                ("\t", 1, &family[..]),
+                ("Im I", 3, &regular[..]),
+            ] {
+                let root = fixture();
+                let texts = text_systems(root.path());
+                check_layout(&texts, text, len, font);
+                let mut others = opened(root.path());
+                others.retain(|name| !may_open.contains(&name.as_str()));
+                if !others.is_empty() {
+                    opened_others.push((text, others));
+                }
+            }
+        }
+        assert!(opened_others.is_empty(), "{opened_others:?}");
+        let root = fixture();
+        let texts = text_systems(root.path());
+        for font in &fonts {
+            for system in &texts {
+                let font_id = system.font_id(font).unwrap();
+                system.font_metrics(font_id);
+                system.prewarm_fonts(&[font_id]);
+            }
+            assert_eq!(opened(root.path()), family);
+        }
         for (text, expected) in [
             ("ImI", vec!["Primary", "Several"]),
             ("I中m", vec!["Han", "Primary", "Several"]),
         ] {
             for font in &fonts {
-                let [full, indexed] = texts.each_ref().map(|system| {
-                    let font_id = system.font_id(font).unwrap();
-                    system.prewarm_fonts(&[font_id]);
-                    let len = text.len();
-                    let line = system.layout_line(text, px(14.), &[FontRun { len, font_id }]);
-                    format!("{line:?}")
-                });
-                assert_eq!(full, indexed, "{text} at {:?}", font.weight);
+                check_layout(&texts, text, text.len(), font);
                 assert_eq!(opened(root.path()), expected);
             }
         }

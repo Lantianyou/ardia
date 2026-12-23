@@ -31,6 +31,7 @@ pub fn match_faces(font_system: &mut FontSystem, attrs: &Attrs<'_>) {
 }
 
 pub(crate) fn match_faces_of_line(font_system: &mut FontSystem, line: &AttrsList) {
+    match_faces(font_system, &line.defaults());
     for (_, attrs) in line.spans_iter() {
         match_faces(font_system, &attrs.as_attrs());
     }
