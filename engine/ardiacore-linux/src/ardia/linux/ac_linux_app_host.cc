@@ -1911,6 +1911,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       if (prefs->FindPreference("helium.browser.rounded_frame")) {
         prefs->SetBoolean("helium.browser.rounded_frame", false);
       }
+      prefs->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
     }
     Browser* browser = core_.CreateHostedBrowser(profile, this);
     if (!browser) {
