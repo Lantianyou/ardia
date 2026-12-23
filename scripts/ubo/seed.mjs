@@ -5,7 +5,7 @@ import { copyFile, cp, link, mkdtemp, mkdir, readdir, readFile, realpath, rm, wr
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const USAGE = `usage: node scripts/ubo/seed.mjs --chrome FILE --blocker DIR [--if-unseeded] [--timeout-ms N]
        node scripts/ubo/seed.mjs --check --blocker DIR
@@ -91,11 +91,33 @@ export function envProblems(env) {
   ];
 }
 
-export function seedProblems(storage, assets, keys) {
+async function blockerDeserialize(blocker) {
+  const { deserialize } = await import(pathToFileURL(join(blocker, "js/s14e-serializer.js")).href).catch(() => ({}));
+  if (typeof deserialize !== "function") throw new Error("js/s14e-serializer.js doesn't load, so the saved engine can't be read");
+  return deserialize;
+}
+
+function builtFromLists(engine, deserialize) {
+  try {
+    const { chosen } = deserialize(engine).builtFrom;
+    return Array.isArray(chosen) ? chosen : null;
+  } catch {
+    return null;
+  }
+}
+
+function differingLists(a, b) {
+  const count = (lists, key) => lists.filter((list) => list === key).length;
+  return [...new Set([...a, ...b])].filter((key) => count(a, key) !== count(b, key));
+}
+
+export function seedProblems(storage, assets, keys, deserialize) {
   const problems = [];
   if (typeof storage.version !== "string" || !storage.version) problems.push("no version");
   for (const key of keys) if (typeof storage[key] !== "string" || !storage[key]) problems.push(`no ${key}`);
-  if (typeof storage[keys[0]] === "string" && storage[keys[0]] && !storage[keys[0]].includes("builtFrom")) problems.push("the saved engine doesn't name the lists it was built from, so uBlock Origin would ignore it");
+  const engine = storage[keys[0]];
+  const builtFrom = typeof engine === "string" && engine ? builtFromLists(engine, deserialize) : undefined;
+  if (builtFrom === null) problems.push("the saved engine doesn't name the lists it was built from, so uBlock Origin would ignore it");
   const unregistered = keys.filter((key) => typeof storage[key] === "string" && storage[key] && !(typeof storage.assetCacheRegistry === "string" && storage.assetCacheRegistry.includes(key.slice("cache/".length))));
   if (unregistered.length) problems.push(`the asset cache registry doesn't list ${unregistered.join(", ")}, so uBlock Origin would ignore it`);
   const selected = storage.selectedFilterLists;
@@ -108,6 +130,8 @@ export function seedProblems(storage, assets, keys) {
     if (missing.length) problems.push(`misses default lists: ${missing.join(", ")}`);
     const uncompiled = selected.filter((key) => key !== "user-filters" && typeof storage[`cache/compiled/${key}`] !== "string");
     if (uncompiled.length) problems.push(`never compiled ${uncompiled.join(", ")} (no packaged copy?)`);
+    const differing = builtFrom ? differingLists(builtFrom, selected) : [];
+    if (differing.length) problems.push(`the saved engine was built from other lists than selectedFilterLists (they differ in ${differing.join(", ")}), so uBlock Origin would ignore it`);
   }
   return problems;
 }
@@ -120,7 +144,7 @@ export function uboAppVersion(manifestVersion) {
   return `${match[1]}${build < 100 ? `b${build}` : `rc${build - 100}`}`;
 }
 
-export function seedFileProblems(seedText, { assets, keys, manifestVersion }) {
+export function seedFileProblems(seedText, { assets, keys, manifestVersion, deserialize }) {
   let seed;
   try {
     seed = JSON.parse(seedText ?? "");
@@ -133,7 +157,7 @@ export function seedFileProblems(seedText, { assets, keys, manifestVersion }) {
   const wanted = uboAppVersion(manifestVersion);
   if (storage.version !== wanted) problems.push(`the seed is for uBlock Origin ${storage.version ?? "(none)"}, not ${wanted}`);
   const compiled = Array.isArray(storage.selectedFilterLists) ? Object.fromEntries(storage.selectedFilterLists.map((key) => [`cache/compiled/${key}`, "dropped"])) : {};
-  for (const problem of seedProblems({ ...storage, ...compiled }, assets, keys)) {
+  for (const problem of seedProblems({ ...storage, ...compiled }, assets, keys, deserialize)) {
     if (problem !== "no version") problems.push(problem);
   }
   return problems;
@@ -150,12 +174,14 @@ export async function blockerSeedProblems(blocker) {
   const problems = loaderProblems(start);
   if (!assets || !manifest) return [...problems, "not a prepared uBlock Origin directory (no assets/assets.json or manifest.json)"];
   let keys;
+  let deserialize;
   try {
     keys = selfieKeys(storageSource);
+    deserialize = await blockerDeserialize(blocker);
   } catch (error) {
     return [...problems, error.message];
   }
-  return [...problems, ...seedFileProblems(seedText, { assets, keys, manifestVersion: manifest.version })];
+  return [...problems, ...seedFileProblems(seedText, { assets, keys, manifestVersion: manifest.version, deserialize })];
 }
 
 export function seedStorage(storage, assets) {
@@ -357,6 +383,7 @@ export async function seed({ chrome, blocker, timeoutMs = 240000, ifUnseeded = f
   if (problems.length) throw new Error(problems.join("; "));
   const assets = JSON.parse(await readFile(join(blocker, "assets/assets.json"), "utf8"));
   const keys = selfieKeys(await readFile(join(blocker, "js/storage.js"), "utf8"));
+  const deserialize = await blockerDeserialize(blocker);
   await rm(join(blocker, "ardia-seed"), { recursive: true, force: true });
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "ardia-ubo-seed-")));
   const engine = await testEngine(chrome);
@@ -383,7 +410,7 @@ export async function seed({ chrome, blocker, timeoutMs = 240000, ifUnseeded = f
     });
     const dump = await evaluate(target.webSocketDebuggerUrl, STORAGE_DUMP);
     if (!dump?.storage) throw new Error("could not read uBlock Origin's storage");
-    const wrong = [...envProblems(dump.env), ...seedProblems(dump.storage, assets, keys)];
+    const wrong = [...envProblems(dump.env), ...seedProblems(dump.storage, assets, keys, deserialize)];
     if (wrong.length) throw new Error(`the seed is not uBlock Origin's default engine: ${wrong.join("; ")}`);
     const text = JSON.stringify(seedDocument({ storage: seedStorage(dump.storage, assets), env: dump.env }));
     await mkdir(join(blocker, "ardia-seed"), { recursive: true });

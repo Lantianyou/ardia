@@ -24,7 +24,7 @@ const STORAGE_SOURCE = SELFIE_KEYS.map((key) => `io.toCache('${key.slice("cache/
 
 function storage(overrides = {}) {
   const base = { version: VERSION, selectedFilterLists: ["user-filters", "ublock-filters", "easylist"], "cache/easylist": "raw", "cache/compiled/easylist": "compiled", "cache/compiled/ublock-filters": "compiled", "cache/assets.json": "{}", assetCacheRegistry: `UOSC_1 ${SELFIE_KEYS.map((key) => key.slice("cache/".length)).join(" ")}`, ardiaReloadPending: true };
-  for (const key of SELFIE_KEYS) base[key] = `selfie ${key} builtFrom`;
+  for (const key of SELFIE_KEYS) base[key] = JSON.stringify({ key, builtFrom: { chosen: overrides.selectedFilterLists ?? base.selectedFilterLists } });
   return { ...base, ...overrides };
 }
 
@@ -148,7 +148,7 @@ test("the seed discovers the bundled snapshot keys and requires one key per comp
 });
 
 test("a seed must hold a saved engine compiled from every default list and no other", () => {
-  const validate = (input) => seedProblems(input, ASSETS, SELFIE_KEYS);
+  const validate = (input) => seedProblems(input, ASSETS, SELFIE_KEYS, JSON.parse);
   assert.deepEqual(validate(storage()), []);
   assert.deepEqual(validate(storage({ [SELFIE_KEYS[1]]: "" })), [`no ${SELFIE_KEYS[1]}`]);
   assert.deepEqual(validate(storage({ [SELFIE_KEYS[0]]: "engine" })), ["the saved engine doesn't name the lists it was built from, so uBlock Origin would ignore it"]);
@@ -224,6 +224,13 @@ test("a packaged blocker counts as seeded only with the loader and a seed the lo
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: { ...fixtureSeed(), env: ["ublock", "webext"] } })), ["the environment lacks chromium (is the user agent still HeadlessChrome?)"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ assetCacheRegistry: "UOSC_1" }) })), ["the asset cache registry doesn't list cache/selfie/staticArdia2Main, cache/selfie/staticArdia2NetFilteringEngine, cache/selfie/staticArdia2ExtFilteringEngine, so uBlock Origin would ignore it"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ selectedFilterLists: ["user-filters"] }) })), ["misses default lists: easylist"]);
+  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({}, ["easylist", "user-filters"]) })), []);
+  for (const [chosen, differing] of [[["user-filters"], "easylist"], [["user-filters", "easylist", "DEU-0"], "DEU-0"]]) {
+    assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({}, chosen) })), [`the saved engine was built from other lists than selectedFilterLists (they differ in ${differing}), so uBlock Origin would ignore it`]);
+  }
+  const unreadable = blockerDir(t);
+  rmSync(join(unreadable, "js/s14e-serializer.js"));
+  assert.deepEqual(await blockerSeedProblems(unreadable), ["js/s14e-serializer.js doesn't load, so the saved engine can't be read"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: "{" })), [`no readable ${SEED_PATH}`]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ selectedFilterLists: "all" }) })), ["no selectedFilterLists"]);
 });
