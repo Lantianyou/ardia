@@ -12,8 +12,9 @@ use crate::coordinator::quit::saving::save_everything_by;
 
 const LIMIT: Duration = Duration::from_secs(2);
 const ASKED: u8 = 1;
-const SAVED: u8 = 2;
-const STOPPED: u8 = 3;
+const RAISED_HERE: u8 = 2;
+const SAVED: u8 = 3;
+const STOPPED: u8 = 4;
 
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 static OWNER: AtomicI32 = AtomicI32::new(0);
@@ -93,7 +94,7 @@ impl Watch {
         WAKE.store(wake, Ordering::SeqCst);
         let mut ours: libc::sigaction = unsafe { std::mem::zeroed() };
         ours.sa_sigaction = on_sigterm as *const () as libc::sighandler_t;
-        ours.sa_flags = libc::SA_RESTART | libc::SA_ONSTACK;
+        ours.sa_flags = libc::SA_RESTART | libc::SA_ONSTACK | libc::SA_SIGINFO;
         let watch = Watch { wake, engines };
         swap_handler(Some(&ours))?;
         Ok(watch)
@@ -122,12 +123,15 @@ fn swap_handler(new: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
     }
 }
 
-extern "C" fn on_sigterm(signal: libc::c_int) {
+extern "C" fn on_sigterm(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
     unsafe {
         let errno = libc::__errno_location();
         let kept = *errno;
-        if libc::getpid() == OWNER.load(Ordering::Relaxed) {
-            tell(WAKE.load(Ordering::Relaxed), ASKED);
+        let me = libc::getpid();
+        if me == OWNER.load(Ordering::Relaxed) {
+            let raised_here = (*info).si_code == libc::SI_TKILL && (*info).si_pid() == me;
+            let what = if raised_here { RAISED_HERE } else { ASKED };
+            tell(WAKE.load(Ordering::Relaxed), what);
         } else {
             libc::signal(signal, libc::SIG_DFL);
             libc::raise(signal);
@@ -148,7 +152,7 @@ fn save_when_asked(
     limit: Duration,
     save: impl FnOnce(Instant) -> bool + Send + 'static,
 ) {
-    if next(&mut woken, None) != Some(ASKED) {
+    if !matches!(next(&mut woken, None), Some(ASKED | RAISED_HERE)) {
         return;
     }
     let deadline = Instant::now() + limit;
@@ -158,7 +162,7 @@ fn save_when_asked(
         }
     }));
     if saving.is_ok() {
-        next(&mut woken, Some(deadline));
+        while next(&mut woken, Some(deadline)) == Some(RAISED_HERE) {}
     }
     let _ = swap_handler(Some(engines));
     unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
@@ -168,14 +172,17 @@ fn next(woken: &mut PipeReader, deadline: Option<Instant>) -> Option<u8> {
     loop {
         if let Some(deadline) = deadline {
             let left = deadline.saturating_duration_since(Instant::now());
-            let wait = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
+            if left.is_zero() {
+                return None;
+            }
+            let wait = i32::try_from(left.as_millis() + 1).unwrap_or(i32::MAX);
             let mut ready = libc::pollfd {
                 fd: woken.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             match unsafe { libc::poll(&mut ready, 1, wait) } {
-                0 => return None,
+                0 => continue,
                 -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
                 -1 => return None,
                 _ => {}
@@ -280,7 +287,7 @@ mod tests {
             _ => spawn,
         };
         let limit = match scenario {
-            "stuck" | "outlived" => SOON,
+            "stuck" | "outlived" | "raised while it saves" => SOON,
             "quitting" => Duration::from_secs(5),
             _ => NEVER,
         };
@@ -300,7 +307,8 @@ mod tests {
             app.pump();
             assert!(app.store().flush(GIVE_UP));
         }
-        let held = matches!(scenario, "stuck" | "asked twice" | "outlived")
+        let held = ["stuck", "asked twice", "outlived", "raised while it saves"]
+            .contains(&scenario)
             .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
         match scenario {
             "before the first window" => {}
@@ -339,8 +347,16 @@ mod tests {
             _ => open_tab(&app),
         }
         LIMIT_ENDS.set(Instant::now() + limit).unwrap();
-        terminate(me);
+        if scenario == "raised" {
+            unsafe { libc::raise(libc::SIGTERM) };
+        } else {
+            terminate(me);
+        }
         match (scenario, &held) {
+            ("raised while it saves", Some((saving, _))) => {
+                saving.recv_timeout(GIVE_UP).unwrap();
+                unsafe { libc::raise(libc::SIGTERM) };
+            }
             ("asked twice", Some((saving, _))) => {
                 saving.recv_timeout(GIVE_UP).unwrap();
                 terminate(me);
@@ -417,6 +433,15 @@ mod tests {
         let ran = run_fresh("asked twice");
         assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
+    }
+
+    #[test]
+    fn a_library_that_raises_sigterm_asks_for_the_save_but_never_cuts_it_short() {
+        let asks = run_fresh("raised");
+        assert_eq!(asks.code, Some(WITHIN_THE_LIMIT), "{}", asks.said);
+        assert!(asks.session.contains(LATE_TAB), "{}", asks.session);
+        let cuts = run_fresh("raised while it saves");
+        assert_eq!(cuts.code, Some(AT_THE_LIMIT), "{}", cuts.said);
     }
 
     #[test]
