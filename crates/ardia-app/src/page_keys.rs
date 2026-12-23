@@ -10,9 +10,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
-    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SC_CLOSE,
+    SC_KEYMENU, SendMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR,
+    WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -34,6 +35,19 @@ struct Claim {
     page: isize,
     key: usize,
     scan: isize,
+    swallowed: bool,
+}
+
+impl Claim {
+    fn route(&self, target: isize) -> Route {
+        if self.swallowed {
+            Route::Swallow
+        } else if target == self.owner {
+            Route::Leave
+        } else {
+            Route::Redirect(self.owner)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +61,7 @@ enum Route {
     Leave,
     Redirect(isize),
     CopyTo(isize),
+    Swallow,
 }
 
 struct PageKeys {
@@ -104,6 +119,7 @@ impl PageKeys {
             page,
             key,
             scan,
+            swallowed: false,
         });
         for modifier in MODIFIERS.into_iter().filter(|modifier| held(*modifier)) {
             let held = HeldModifier {
@@ -122,22 +138,12 @@ impl PageKeys {
             self.claims.remove(at);
             return None;
         }
-        let owner = self.claims[at].owner;
-        Some(if target == owner {
-            Route::Leave
-        } else {
-            Route::Redirect(owner)
-        })
+        Some(self.claims[at].route(target))
     }
 
     fn release(&mut self, target: isize, key: usize) -> Route {
         if let Some(at) = self.claims.iter().position(|claim| claim.key == key) {
-            let claim = self.claims.remove(at);
-            return if target == claim.owner {
-                Route::Leave
-            } else {
-                Route::Redirect(claim.owner)
-            };
+            return self.claims.remove(at).route(target);
         }
         if let Some(at) = self.modifiers.iter().position(|held| held.key == key) {
             let held = self.modifiers.remove(at);
@@ -154,7 +160,7 @@ impl PageKeys {
         self.claims
             .iter()
             .find(|claim| claim.page == target && claim.scan == scan)
-            .map_or(Route::Leave, |claim| Route::Redirect(claim.owner))
+            .map_or(Route::Leave, |claim| claim.route(target))
     }
 }
 
@@ -390,24 +396,29 @@ fn taken_for(
     }
 }
 
-fn window_command_owner(
+fn post_window_command(
     message: u32,
     target: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<isize> {
     let alt_held = lparam & (1 << 29) != 0;
+    let control_held = unsafe { GetKeyState(i32::from(VK_CONTROL)) < 0 };
     let repeat = lparam & (1 << 30) != 0;
-    let closes_or_opens_menu = [VK_F4, VK_SPACE]
-        .map(usize::from)
-        .contains(&(wparam & 0xFFFF));
-    if message != WM_SYSKEYDOWN || !alt_held || repeat || !closes_or_opens_menu {
+    if message != WM_SYSKEYDOWN || !alt_held || control_held || repeat {
         return None;
     }
+    let (command, detail) = match u16::try_from(wparam & 0xFFFF).ok()? {
+        VK_F4 => (SC_CLOSE, 0),
+        VK_SPACE => (SC_KEYMENU, isize::from(b' ')),
+        _ => return None,
+    };
     let owner = hosted_page_owner(target)?;
-    PAGE_KEYS
-        .with_borrow(|keys| keys.watched.iter().any(|watched| watched.owner == owner))
-        .then_some(owner)
+    let watched =
+        PAGE_KEYS.with_borrow(|keys| keys.watched.iter().any(|watched| watched.owner == owner));
+    let posted = watched
+        && unsafe { PostMessageW(owner as HWND, WM_SYSCOMMAND, command as WPARAM, detail) } != 0;
+    posted.then_some(owner)
 }
 
 fn forward_page_escape(target: HWND) -> bool {
@@ -466,19 +477,19 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
                 if escape {
                     forward_page_escape(target);
                 }
-                let Some(owner) = window_command_owner(message, target, wparam, lparam) else {
+                let Some(owner) = post_window_command(message, target, wparam, lparam) else {
                     return Route::Leave;
                 };
                 PAGE_KEYS.with_borrow_mut(|keys| {
-                    keys.claim(
+                    keys.claims.push(Claim {
                         owner,
-                        target as isize,
-                        wparam & 0xFFFF,
-                        scan_of(lparam),
-                        |_| false,
-                    )
+                        page: target as isize,
+                        key: wparam & 0xFFFF,
+                        scan: scan_of(lparam),
+                        swallowed: true,
+                    })
                 });
-                return Route::Redirect(owner);
+                return Route::Swallow;
             };
             let owner = taken.owner;
             if !KEYBOARD.get().moves_to(owner as HWND) {
@@ -517,6 +528,9 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
             },
             Route::CopyTo(owner) => unsafe {
                 PostMessageW(owner as HWND, seen.message, seen.wParam, seen.lParam);
+            },
+            Route::Swallow => unsafe {
+                std::ptr::write_unaligned(&raw mut (*queued).message, WM_NULL);
             },
         }
     }
@@ -672,9 +686,9 @@ mod tests {
         )
     }
 
-    fn sent_with_alt(target: HWND, message: u32, key: u16, repeat: bool) -> HWND {
+    fn sent_with_alt(target: HWND, message: u32, key: u16, repeat: bool) -> (HWND, u32) {
         let flags = (1 << 13) | (isize::from(repeat) << 14);
-        sent_from(
+        delivered(
             target,
             message,
             usize::from(key),
@@ -688,6 +702,16 @@ mod tests {
     }
 
     fn sent_from(target: HWND, message: u32, wparam: usize, scan: isize, removed: bool) -> HWND {
+        delivered(target, message, wparam, scan, removed).0
+    }
+
+    fn delivered(
+        target: HWND,
+        message: u32,
+        wparam: usize,
+        scan: isize,
+        removed: bool,
+    ) -> (HWND, u32) {
         let mut queued = MSG {
             hwnd: target,
             message,
@@ -703,16 +727,20 @@ mod tests {
                 &mut queued as *mut MSG as LPARAM,
             )
         };
-        queued.hwnd
+        (queued.hwnd, queued.message)
     }
 
     fn copies_queued_for(owner: HWND, message: u32) -> usize {
-        let mut count = 0;
+        queued_for(owner, message).len()
+    }
+
+    fn queued_for(window: HWND, message: u32) -> Vec<(WPARAM, LPARAM)> {
+        let mut found = Vec::new();
         let mut queued: MSG = unsafe { std::mem::zeroed() };
-        while unsafe { PeekMessageW(&mut queued, owner, message, message, PM_REMOVE) } != 0 {
-            count += 1;
+        while unsafe { PeekMessageW(&mut queued, window, message, message, PM_REMOVE) } != 0 {
+            found.push((queued.wParam, queued.lParam));
         }
-        count
+        found
     }
 
     fn browser(cx: &mut gpui::TestAppContext) -> AnyWindowHandle {
@@ -863,19 +891,29 @@ mod tests {
         watch(ardia.owner as isize, handle, cx.to_async());
         keyboard_moves(true);
 
-        for key in [VK_F4, VK_SPACE] {
+        for (key, command) in [
+            (VK_F4, (SC_CLOSE as WPARAM, 0isize)),
+            (VK_SPACE, (SC_KEYMENU as WPARAM, 0x20)),
+        ] {
             for page in [ardia.page, ardia.page_window] {
                 FAKE_FOCUS.set(page as isize);
                 let alt = Held::keys(&[VK_MENU]);
                 assert_eq!(
                     sent_with_alt(page, WM_SYSKEYDOWN, key, true),
-                    page,
+                    (page, WM_SYSKEYDOWN),
                     "a key held since another window had the keyboard doesn't act on this one"
                 );
-                for message in [WM_SYSKEYDOWN, WM_SYSCHAR, WM_SYSKEYUP, WM_SYSKEYDOWN] {
-                    assert_eq!(sent_with_alt(page, message, key, false), ardia.owner);
+                assert!(queued_for(ardia.owner, WM_SYSCOMMAND).is_empty());
+                for (message, repeat, commands) in [
+                    (WM_SYSKEYDOWN, false, vec![command]),
+                    (WM_SYSCHAR, false, vec![]),
+                    (WM_SYSKEYDOWN, true, vec![]),
+                    (WM_SYSKEYUP, false, vec![]),
+                    (WM_SYSKEYDOWN, false, vec![command]),
+                ] {
+                    assert_eq!(sent_with_alt(page, message, key, repeat).1, WM_NULL);
+                    assert_eq!(queued_for(ardia.owner, WM_SYSCOMMAND), commands);
                 }
-                assert_eq!(sent_with_alt(page, WM_SYSKEYDOWN, key, true), ardia.owner);
                 cx.run_until_parked();
                 assert_eq!(
                     FAKE_FOCUS.get(),
@@ -884,26 +922,41 @@ mod tests {
                 );
                 drop(alt);
                 assert_eq!(
-                    sent(page, WM_KEYDOWN, key, true),
-                    page,
+                    delivered(page, WM_KEYDOWN, usize::from(key), scan_for(key), true),
+                    (page, WM_KEYDOWN),
                     "the menu swallowed the last release, and a plain press is still the page's"
                 );
-                assert_eq!(typed(page, ' ', key), page);
-                assert_eq!(sent(page, WM_KEYUP, key, true), page);
+                assert_eq!(
+                    delivered(page, WM_CHAR, 0x20, scan_for(key), true),
+                    (page, WM_CHAR)
+                );
+                assert_eq!(
+                    delivered(page, WM_KEYUP, usize::from(key), scan_for(key), true),
+                    (page, WM_KEYUP)
+                );
             }
 
             let _alt = Held::keys(&[VK_MENU]);
-            assert_eq!(
-                sent_with_alt(stranger.page, WM_SYSKEYDOWN, key, false),
-                stranger.page
-            );
+            {
+                let _control = Held::keys(&[VK_CONTROL]);
+                assert_eq!(
+                    sent_with_alt(ardia.page, WM_SYSKEYDOWN, key, false),
+                    (ardia.page, WM_SYSKEYDOWN),
+                    "Ctrl+Alt with the key is the page's"
+                );
+            }
             unsafe { EnableWindow(ardia.owner, 0) };
-            assert_eq!(
-                sent_with_alt(ardia.page, WM_SYSKEYDOWN, key, false),
-                ardia.page,
-                "a window a modal dialog disabled takes nothing"
-            );
+            for page in [stranger.page, ardia.page] {
+                assert_eq!(
+                    sent_with_alt(page, WM_SYSKEYDOWN, key, false),
+                    (page, WM_SYSKEYDOWN),
+                    "an unwatched window and one a modal dialog disabled take nothing"
+                );
+            }
             unsafe { EnableWindow(ardia.owner, 1) };
+            for window in [stranger.owner, ardia.owner, ardia.page_window, ardia.page] {
+                assert!(queued_for(window, WM_SYSCOMMAND).is_empty());
+            }
         }
         forget(handle);
     }
