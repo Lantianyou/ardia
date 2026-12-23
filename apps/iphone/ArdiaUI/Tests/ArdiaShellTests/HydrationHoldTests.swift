@@ -181,17 +181,22 @@ struct HydrationHoldTests {
     #expect(!model.holdsStartForHydration)
   }
 
-  @Test(arguments: [false, true]) func `launch search waits for the scene, opens once over the restored page and yields to a link`(fromLink: Bool) throws {
+  enum LaunchStart: CaseIterable { case plain, link, restoredSheet }
+
+  @Test(arguments: LaunchStart.allCases) func `launch search waits for the scene, opens once over the restored page and yields to a destination`(start: LaunchStart) throws {
     let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
     let model = model(core)
-    if fromLink { model.receive(url: try #require(URL(string: "https://work.example/"))) }
+    if start == .link { model.receive(url: try #require(URL(string: "https://work.example/"))) }
+    if start == .restoredSheet { model.restore(ShellRestoration(surface: .browsing, sheet: .archive, onboardingStep: nil)) }
     core.finishOpening()
     model.openSearchOnLaunch()
     #expect(model.shell.search == nil)
     model.scenePhaseChanged(.active)
-    #expect(model.shell.search == (fromLink ? nil : SearchSession(anchor: nil)))
+    #expect(model.shell.search == (start == .plain ? SearchSession(anchor: nil) : nil))
     #expect(model.shell.surface == .browsing)
-    model.send(.closeSearch)
+    #expect(model.shell.sheet == (start == .restoredSheet ? .archive : nil))
+    model.receive(url: try #require(URL(string: "ardiarust://mac-tabs")))
+    #expect(model.shell.search == nil)
     model.scenePhaseChanged(.background)
     model.scenePhaseChanged(.active)
     #expect(model.shell.search == nil)

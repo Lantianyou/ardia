@@ -140,7 +140,7 @@ public final class AppModel {
     guard launchSearchWaiting, scenePhase == .active else { return }
     launchSearchWaiting = false
     hydrate()
-    guard !launchHasDestination, !shell.isOnboarding else { return }
+    guard !launchHasDestination, !shell.isPresenting, !shell.isOnboarding else { return }
     send(.openSearch(SearchSession(anchor: nil, incognito: isIncognito)))
   }
 
@@ -266,6 +266,7 @@ public final class AppModel {
       if hydrationPending { refreshTabs() }
       openTab(id: id, origin: received.origin)
     case .macTabs:
+      send(.closeSearch)
       send(isSyncEnabled() ? .present(.spaces) : .present(.settings(page: "sync")))
     case .downloads:
       send(.closeSearch)
