@@ -232,9 +232,38 @@ pub(super) fn install_fake(engine: &SyncEngine, fake: Arc<FakeEngine>) {
 }
 
 fn node_with_ubiquity(name: &str, ubiquity: Arc<dyn Ubiquity>) -> Node {
-    let quiet = ardia_telemetry::test_client::quiet_unless_counting();
     let dir = tempfile::tempdir().unwrap();
-    let store = fresh_store(name);
+    node_in(dir, fresh_store(name), name, ubiquity)
+}
+
+pub(super) fn copied_to_another_mac(from: &Node, name: &str) -> Node {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    from.engine.save_doc_now().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    copy(from.dir.path(), dir.path());
+    let state = (*from.store.snapshot()).clone();
+    let ids = IdGen::with_launch(format!("{name} copy"));
+    let store = Arc::new(BrowserStore::in_memory(state, ids));
+    node_in(dir, store, name, Arc::new(PlainFolders))
+}
+
+fn node_in(
+    dir: tempfile::TempDir,
+    store: Arc<BrowserStore>,
+    name: &str,
+    ubiquity: Arc<dyn Ubiquity>,
+) -> Node {
+    let quiet = ardia_telemetry::test_client::quiet_unless_counting();
     let engine = SyncEngine::with_parts(
         dir.path(),
         true,
@@ -246,6 +275,7 @@ fn node_with_ubiquity(name: &str, ubiquity: Arc<dyn Ubiquity>) -> Node {
         DeviceDetails {
             version: Some("0.3.0".into()),
             os: Some("macOS 26.1".into()),
+            machine: Some(name.to_owned()),
         },
     );
     let data = Arc::new(Mutex::new(EngineData::default()));
@@ -309,7 +339,7 @@ pub(super) fn enable_all_types(engine: &SyncEngine) {
     }
 }
 
-fn pair(a: &Node, b: &Node, folder: &Path) {
+pub(super) fn pair(a: &Node, b: &Node, folder: &Path) {
     let path = folder.to_string_lossy().into_owned();
     enable_all_types(&a.engine);
     enable_all_types(&b.engine);

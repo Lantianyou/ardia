@@ -11,7 +11,12 @@ use ardia_state::history::{History, HistoryEntry};
 use ardia_state::windows::WindowKind;
 use ardia_state::{ProfileId, TabId};
 
-use super::growth_invariants::{Node, bookmark_tree, enable_all_types, install_fake, node};
+use ardia_sync_protocol::spaces::SPACES_SCOPE;
+
+use super::growth_invariants::{
+    Node, bookmark_tree, copied_to_another_mac, enable_all_types, install_fake, node, pair,
+};
+use super::rebase_tests::{create_profile, del_profile};
 
 const PHONE: &str = "iphoneaaaaaaaaaaaaaaaaaaaa";
 const OTHER_PHONE: &str = "iphonebbbbbbbbbbbbbbbbbbbb";
@@ -322,4 +327,547 @@ fn the_macs_rust_sync_applies_what_the_phone_wrote() {
         "pws: {:?}",
         logins.iter().map(|(o, u, _)| (o, u)).collect::<Vec<_>>()
     );
+}
+
+fn named(mac: &Node, name: &str) -> ProfileId {
+    let state = mac.store.snapshot();
+    let found = state.profiles.iter().find(|(_, p)| p.name == name);
+    found.expect("the profile is on this Mac").0.clone()
+}
+
+fn space_of(mac: &Node, profile: &ProfileId) -> String {
+    mac.engine.doc.lock().profiles[profile.as_str()]
+        .sync_id
+        .clone()
+}
+
+fn files_under(folder: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+        if entry.file_type().unwrap().is_dir() {
+            files.extend(files_under(&entry.path()));
+        } else {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    files
+}
+
+fn settle(macs: &[&Node]) {
+    for _ in 0..3 {
+        for mac in macs {
+            mac_cycles(mac, 1);
+        }
+    }
+}
+
+struct Household {
+    folder: tempfile::TempDir,
+    desk: Node,
+    laptop: Node,
+    phone: Phone,
+    work: String,
+    words: String,
+}
+
+fn household() -> Household {
+    let folder = tempfile::tempdir().unwrap();
+    let (desk, laptop) = (node("Desk"), node("Laptop"));
+    let on_desk = create_profile(&desk.store, "Work");
+    create_profile(&laptop.store, "Work");
+    pair(&desk, &laptop, folder.path());
+    settle(&[&desk, &laptop]);
+    let work = space_of(&desk, &on_desk);
+    assert_eq!(space_of(&laptop, &named(&laptop, "Work")), work);
+    let desk_words = desk.engine.recovery_words().unwrap().join(" ");
+    let id = ardia_mobile_sync::keys::new_device_id().unwrap();
+    let phone = Phone::pair(&desk, folder.path(), &id);
+    let mut household = Household {
+        folder,
+        desk,
+        laptop,
+        phone,
+        work,
+        words: desk_words,
+    };
+    assert!(household.phone_lists_work());
+    household
+}
+
+impl Household {
+    fn delete_on(&self, mac: &Node) {
+        let work = named(mac, "Work");
+        del_profile(&mac.store, &work);
+        settle(&[mac]);
+        mac.store.tell_sync_deleted(&work).unwrap();
+        settle(&[mac]);
+    }
+
+    fn rejoin(&self, mac: &Node) {
+        let words = self.desk.engine.recovery_words().unwrap().join(" ");
+        let path = self.folder.path().to_string_lossy().into_owned();
+        mac.engine.enter_phrase(&path, &words).unwrap();
+        settle(&[mac]);
+    }
+
+    fn told_to_clear(&mut self) -> Vec<String> {
+        let cleared = self.phone.cycle().deleted_spaces;
+        cleared.into_iter().map(|space| space.space_id).collect()
+    }
+
+    fn phone_lists_work(&mut self) -> bool {
+        let view = self.phone.view();
+        view.profiles.iter().any(|p| p.sync_id == self.work)
+    }
+
+    fn keeps_everything(&mut self) {
+        assert_eq!(self.told_to_clear(), Vec::<String>::new());
+        assert!(self.phone_lists_work());
+    }
+
+    fn clears_work(&mut self) {
+        assert_eq!(self.told_to_clear(), std::slice::from_ref(&self.work));
+        assert!(!self.phone_lists_work());
+    }
+}
+
+#[test]
+fn phones_clear_a_space_only_after_the_last_mac_deleted_it() {
+    let mut home = household();
+    home.delete_on(&home.desk);
+    home.keeps_everything();
+    settle(&[&home.laptop, &home.desk]);
+    home.keeps_everything();
+    home.laptop = copied_to_another_mac(&home.laptop, "Laptop");
+    settle(&[&home.laptop]);
+    home.delete_on(&home.laptop);
+    home.clears_work();
+    settle(&[&home.desk, &home.laptop]);
+    home.clears_work();
+
+    let added = home.desk.engine.add_remote_profile(&home.work);
+    assert!(added.is_some());
+    settle(&[&home.desk]);
+    home.keeps_everything();
+}
+
+#[test]
+fn a_mac_that_stopped_syncing_with_the_space_still_counts_until_it_deletes_it() {
+    for renamed in [false, true] {
+        let mut home = household();
+        home.laptop.engine.stop(false);
+        settle(&[&home.desk]);
+        home.delete_on(&home.desk);
+        home.keeps_everything();
+        let on_laptop = named(&home.laptop, "Work");
+        let rename = |name: &str| {
+            home.laptop
+                .store
+                .dispatch(Action::UpdateProfile {
+                    profile: on_laptop.clone(),
+                    patch: ardia_state::actions::ProfilePatch {
+                        name: Some(name.to_owned()),
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+        };
+        if renamed {
+            rename("Job");
+        }
+        home.rejoin(&home.laptop);
+        assert_eq!(space_of(&home.laptop, &on_laptop) == home.work, !renamed);
+        if renamed {
+            rename("Work");
+        }
+        home.keeps_everything();
+        home.delete_on(&home.laptop);
+        assert!(home.told_to_clear().contains(&home.work));
+    }
+}
+
+#[test]
+fn a_mac_removed_from_sync_still_counts() {
+    let mut home = household();
+    let laptop = home.laptop.engine.published().device_id.unwrap();
+    assert!(home.desk.engine.remove_device(&laptop));
+    settle(&[&home.desk]);
+    home.delete_on(&home.desk);
+    home.keeps_everything();
+}
+
+#[test]
+fn a_mac_set_up_from_a_copy_of_another_counts_on_its_own() {
+    for syncing in [true, false] {
+        let mut home = household();
+        home.delete_on(&home.laptop);
+        if !syncing {
+            home.laptop.engine.stop(false);
+            home.desk.engine.stop(false);
+        }
+        let moved = copied_to_another_mac(&home.desk, "New Mac");
+        if syncing {
+            assert_eq!(
+                moved.engine.published().status.state,
+                ardia_state::sync_api::SyncState::Locked
+            );
+        }
+        let words = home.words.clone();
+        let path = home.folder.path().to_string_lossy().into_owned();
+        let macs: &[&Node] = if syncing {
+            &[&moved]
+        } else {
+            &[&home.desk, &moved]
+        };
+        for mac in macs {
+            mac.engine.enter_phrase(&path, &words).unwrap();
+            settle(&[mac]);
+        }
+        assert_ne!(
+            moved.engine.published().device_id,
+            home.desk.engine.published().device_id
+        );
+        settle(&[&home.desk, &moved]);
+        home.keeps_everything();
+        home.delete_on(&home.desk);
+        home.keeps_everything();
+        home.delete_on(&moved);
+        home.clears_work();
+    }
+}
+
+#[test]
+fn two_macs_sharing_one_device_id_from_an_older_version_each_count() {
+    for (on_desk, on_copy, rejoins) in
+        [(12, 0, false), (0, 12, false), (0, 0, false), (12, 1, true)]
+    {
+        let mut home = household();
+        home.delete_on(&home.laptop);
+        let ledger = home.desk.engine.doc.lock().extra.shift_remove("spaces");
+        let said = home
+            .desk
+            .engine
+            .inner
+            .lock()
+            .scopes
+            .shift_remove(SPACES_SCOPE);
+        let copy = copied_to_another_mac(&home.desk, "Copy");
+        let mut inner = home.desk.engine.inner.lock();
+        inner.scopes.insert(SPACES_SCOPE.to_owned(), said.unwrap());
+        inner
+            .doc
+            .lock()
+            .extra
+            .insert("spaces".to_owned(), ledger.unwrap());
+        drop(inner);
+        assert_eq!(
+            copy.engine.published().device_id,
+            home.desk.engine.published().device_id
+        );
+        for (on_the_desk, edits) in [(true, on_desk), (false, on_copy)] {
+            let mac = if on_the_desk { &home.desk } else { &copy };
+            for edit in 0..edits {
+                create_profile(&mac.store, &format!("Extra {edit}"));
+                mac_cycles(mac, 1);
+            }
+            home.keeps_everything();
+        }
+        settle(&[&copy]);
+        if rejoins {
+            home.desk.engine.stop(false);
+            let path = home.folder.path().to_string_lossy().into_owned();
+            home.desk.engine.enter_phrase(&path, &home.words).unwrap();
+            settle(&[&home.desk]);
+        }
+        home.keeps_everything();
+        home.delete_on(&home.desk);
+        home.keeps_everything();
+        settle(&[&copy, &home.desk]);
+        home.keeps_everything();
+        let files = || files_under(home.folder.path());
+        let before = files();
+        settle(&[&copy, &home.desk]);
+        assert_eq!(files(), before);
+        home.delete_on(&copy);
+        home.clears_work();
+    }
+}
+
+#[test]
+fn a_space_added_while_another_file_is_unreadable_is_announced_at_once() {
+    let mut home = household();
+    home.delete_on(&home.laptop);
+    let spaces = ardia_state::sync_engine::sync_core::SyncKeys::new(&home.phone.entropy)
+        .scope_tag(SPACES_SCOPE);
+    let mut files = files_under(home.folder.path()).into_iter();
+    let whole = files.find(|file| file.parent().unwrap().ends_with(&spaces));
+    let broken = whole.unwrap().with_file_name(format!(
+        "{}.{}",
+        ardia_state::sync_engine::sync_core::new_file_id().unwrap(),
+        ardia_state::sync_engine::sync_core::vault::FILE_EXTENSION
+    ));
+    std::fs::write(&broken, b"half a file").unwrap();
+    home.laptop.engine.add_remote_profile(&home.work).unwrap();
+    settle(&[&home.laptop]);
+    let settled = ardia_state::sync_engine::scope::pull_settled(
+        &home.laptop.engine.inner.lock().scopes[SPACES_SCOPE],
+    );
+    assert!(!settled);
+    std::fs::remove_file(&broken).unwrap();
+    home.delete_on(&home.desk);
+    home.keeps_everything();
+}
+
+#[test]
+fn an_older_sync_file_put_back_never_releases_a_space_the_mac_has() {
+    let mut home = household();
+    let restored = copied_to_another_mac(&home.desk, "Desk");
+    let side = create_profile(&home.desk.store, "Side");
+    settle(&[&home.desk]);
+    let space = space_of(&home.desk, &side);
+    settle(&[&home.laptop]);
+    let on_laptop = home.laptop.engine.add_remote_profile(&space).unwrap();
+    settle(&[&home.laptop, &home.desk]);
+    let now = (*home.desk.store.snapshot()).clone();
+    restored.store.replace(now);
+    settle(&[&restored]);
+    assert_ne!(space_of(&restored, &side), space);
+    for later in 0..6 {
+        create_profile(&restored.store, &format!("Later {later}"));
+        settle(&[&restored]);
+    }
+    del_profile(&home.laptop.store, &on_laptop);
+    home.laptop.store.tell_sync_deleted(&on_laptop).unwrap();
+    settle(&[&home.laptop, &restored]);
+    assert_eq!(home.told_to_clear(), Vec::<String>::new());
+}
+
+#[test]
+fn a_space_added_after_an_older_sync_file_was_put_back_is_still_announced() {
+    let mut home = household();
+    let restored = copied_to_another_mac(&home.desk, "Desk");
+    let on_laptop = create_profile(&home.laptop.store, "Side");
+    settle(&[&home.laptop]);
+    let side = space_of(&home.laptop, &on_laptop);
+    for later in 0..6 {
+        create_profile(&home.desk.store, &format!("Later {later}"));
+        settle(&[&home.desk]);
+    }
+    home.keeps_everything();
+    settle(&[&restored]);
+    assert!(restored.engine.add_remote_profile(&side).is_some());
+    settle(&[&restored]);
+    home.keeps_everything();
+    del_profile(&home.laptop.store, &on_laptop);
+    home.laptop.store.tell_sync_deleted(&on_laptop).unwrap();
+    settle(&[&home.laptop]);
+    assert_eq!(home.told_to_clear(), Vec::<String>::new());
+}
+
+#[test]
+fn a_mac_restored_from_a_backup_made_before_it_deleted_the_space_still_has_it() {
+    for newcomer in [false, true] {
+        let mut home = household();
+        let backup = copied_to_another_mac(&home.desk, "Desk");
+        home.delete_on(&home.desk);
+        home.keeps_everything();
+        let third = node("Third");
+        if newcomer {
+            enable_all_types(&third.engine);
+            home.rejoin(&third);
+        }
+        settle(&[&backup]);
+        home.delete_on(&home.laptop);
+        home.keeps_everything();
+        settle(&[&backup, &home.laptop]);
+        home.keeps_everything();
+    }
+}
+
+#[test]
+fn a_restored_mac_that_turns_sync_off_and_on_keeps_every_space_it_told_of() {
+    let mut home = household();
+    let restored = copied_to_another_mac(&home.desk, "Desk");
+    let side = create_profile(&home.desk.store, "Side");
+    settle(&[&home.desk, &home.laptop]);
+    let space = space_of(&home.desk, &side);
+    let on_laptop = home.laptop.engine.add_remote_profile(&space).unwrap();
+    settle(&[&home.laptop, &home.desk]);
+    restored
+        .store
+        .replace((*home.desk.store.snapshot()).clone());
+    restored.engine.stop(false);
+    home.rejoin(&restored);
+    del_profile(&home.laptop.store, &on_laptop);
+    home.laptop.store.tell_sync_deleted(&on_laptop).unwrap();
+    settle(&[&home.laptop, &restored]);
+    assert_eq!(home.told_to_clear(), Vec::<String>::new());
+}
+
+fn new_files(folder: &Path, before: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut files = files_under(folder);
+    files.retain(|file| !before.contains(file));
+    files
+}
+
+#[test]
+fn a_deletion_whose_file_never_reached_the_folder_is_told_after_a_relaunch() {
+    let mut home = household();
+    home.delete_on(&home.laptop);
+    let before = files_under(home.folder.path());
+    home.delete_on(&home.desk);
+    for file in new_files(home.folder.path(), &before) {
+        std::fs::remove_file(file).unwrap();
+    }
+    home.keeps_everything();
+    home.desk = copied_to_another_mac(&home.desk, "Desk");
+    settle(&[&home.desk]);
+    home.clears_work();
+}
+
+#[test]
+fn a_mac_that_cannot_read_its_own_last_file_at_launch_stays_the_same_computer() {
+    for restored in [false, true] {
+        let mut home = household();
+        let earlier = copied_to_another_mac(&home.desk, "Desk");
+        let before = files_under(home.folder.path());
+        let side = create_profile(&home.desk.store, "Side");
+        settle(&[&home.desk]);
+        let space = space_of(&home.desk, &side);
+        let unread: Vec<_> = new_files(home.folder.path(), &before)
+            .into_iter()
+            .map(|file| (std::fs::read(&file).unwrap(), file))
+            .collect();
+        settle(&[&home.laptop]);
+        let on_laptop = home.laptop.engine.add_remote_profile(&space).unwrap();
+        settle(&[&home.laptop]);
+        home.desk = copied_to_another_mac(&home.desk, "Desk");
+        settle(&[&home.desk]);
+        let now = (*home.desk.store.snapshot()).clone();
+        home.desk = if restored {
+            earlier.store.replace(now);
+            earlier
+        } else {
+            copied_to_another_mac(&home.desk, "Desk")
+        };
+        for (_, file) in &unread {
+            std::fs::write(file, b"half a file").unwrap();
+        }
+        settle(&[&home.desk]);
+        for (whole, file) in &unread {
+            std::fs::write(file, whole).unwrap();
+        }
+        settle(&[&home.desk]);
+        del_profile(&home.laptop.store, &on_laptop);
+        home.laptop.store.tell_sync_deleted(&on_laptop).unwrap();
+        settle(&[&home.laptop, &home.desk]);
+        assert_eq!(home.told_to_clear(), Vec::<String>::new());
+        if !restored {
+            home.delete_on(&home.laptop);
+            home.delete_on(&home.desk);
+            home.clears_work();
+        }
+    }
+}
+
+#[test]
+fn two_live_copies_on_one_machine_each_count_and_stop_writing() {
+    let mut home = household();
+    home.delete_on(&home.laptop);
+    let copy = copied_to_another_mac(&home.desk, "Desk");
+    settle(&[&copy, &home.desk]);
+    home.delete_on(&copy);
+    settle(&[&home.desk, &copy]);
+    home.keeps_everything();
+    let before = files_under(home.folder.path());
+    settle(&[&home.desk, &copy, &home.desk]);
+    assert_eq!(files_under(home.folder.path()), before);
+    home.keeps_everything();
+}
+
+#[test]
+fn a_mac_that_joins_after_the_deletion_does_not_bring_the_space_back() {
+    let mut home = household();
+    home.delete_on(&home.desk);
+    home.delete_on(&home.laptop);
+    home.clears_work();
+    let third = node("Third");
+    enable_all_types(&third.engine);
+    let words = home.desk.engine.recovery_words().unwrap().join(" ");
+    let path = home.folder.path().to_string_lossy().into_owned();
+    third.engine.enter_phrase(&path, &words).unwrap();
+    for _ in 0..4 {
+        mac_cycles(&third, 1);
+        home.clears_work();
+    }
+}
+
+#[test]
+fn a_mac_still_joining_with_its_own_copy_keeps_the_space_on_phones() {
+    let mut home = household();
+    home.delete_on(&home.desk);
+    home.delete_on(&home.laptop);
+    let third = node("Third");
+    create_profile(&third.store, "Work");
+    enable_all_types(&third.engine);
+    let words = home.desk.engine.recovery_words().unwrap().join(" ");
+    let path = home.folder.path().to_string_lossy().into_owned();
+    third.engine.enter_phrase(&path, &words).unwrap();
+    for _ in 0..4 {
+        mac_cycles(&third, 1);
+        home.keeps_everything();
+    }
+    assert_eq!(space_of(&third, &named(&third, "Work")), home.work);
+}
+
+#[test]
+fn leaving_sync_or_taking_a_space_out_of_it_never_clears_a_phone() {
+    let mut home = household();
+    let on_laptop = named(&home.laptop, "Work");
+    home.laptop.engine.set_profile_synced(&on_laptop, false);
+    settle(&[&home.laptop]);
+    home.keeps_everything();
+    home.delete_on(&home.desk);
+    home.keeps_everything();
+    settle(&[&home.desk]);
+    assert!(home.desk.engine.remove_remote_profile(&home.work));
+    settle(&[&home.desk]);
+    assert_eq!(home.told_to_clear(), Vec::<String>::new());
+
+    let mut home = household();
+    home.laptop.engine.stop(false);
+    home.desk.engine.stop(false);
+    home.keeps_everything();
+}
+
+#[test]
+fn a_profile_whose_data_stays_on_the_mac_never_clears_a_phone() {
+    let mut home = household();
+    let on_laptop = named(&home.laptop, "Work");
+    let sharing = create_profile(&home.laptop.store, "Side");
+    home.laptop
+        .store
+        .dispatch(Action::ShareProfileData {
+            profile: sharing,
+            with: on_laptop,
+        })
+        .unwrap();
+    settle(&[&home.laptop]);
+    del_profile(&home.laptop.store, &named(&home.laptop, "Work"));
+    settle(&[&home.laptop]);
+    home.delete_on(&home.desk);
+    home.keeps_everything();
+
+    let personal = ProfileId::default_profile();
+    let default_space = space_of(&home.desk, &personal);
+    for mac in [&home.desk, &home.laptop] {
+        create_profile(&mac.store, "Other");
+        settle(&[mac]);
+        del_profile(&mac.store, &personal);
+        settle(&[mac]);
+    }
+    assert_eq!(home.told_to_clear(), Vec::<String>::new());
+    let view = home.phone.view();
+    assert!(view.profiles.iter().any(|p| p.sync_id == default_space));
 }

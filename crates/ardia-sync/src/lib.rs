@@ -63,6 +63,7 @@ use ardia_state::sync_engine::scope::{
     take_session_base_writes,
 };
 use ardia_state::{BrowserStore, ProfileId};
+use ardia_sync_protocol::spaces::SPACES_SCOPE;
 use ardia_telemetry::Consent;
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
@@ -291,6 +292,7 @@ pub fn this_device_details(version: String) -> DeviceDetails {
     DeviceDetails {
         version: Some(version),
         os: host::os_label(),
+        machine: host::machine_id(),
     }
 }
 
@@ -724,7 +726,7 @@ impl SyncEngine {
             return;
         }
         if enabled && let Some(device) = device {
-            let unlocked = self.unlock(&device);
+            let unlocked = !self.copied_from_elsewhere() && self.unlock(&device);
             self.inner.lock().writer.run_launch_effects();
             if unlocked {
                 self.load_saved_state();
@@ -814,6 +816,12 @@ impl SyncEngine {
             }
         }
         ardia_state::settled::Settled::of(settled, committed)
+    }
+
+    fn copied_from_elsewhere(&self) -> bool {
+        let inner = self.inner.lock();
+        let doc = inner.doc.lock();
+        adapters::spaces::copied_from_elsewhere(&doc, &self.details.machine)
     }
 
     fn unlock(&self, device: &str) -> bool {
@@ -1778,6 +1786,29 @@ impl SyncEngine {
         })
     }
 
+    fn sync_spaces(
+        &self,
+        inner: &mut Inner,
+        vault: &Vault,
+        device: &str,
+        view: &Arc<CycleView>,
+    ) -> Result<(), TransportError> {
+        loop {
+            let log = adapters::spaces::log_of_this_launch(
+                &mut inner.doc.lock(),
+                &mut inner.scopes,
+                &mut self.memory.lock(),
+            );
+            let cx = self.context(inner, device, Some(view));
+            let adapter = adapters::spaces::ComputerSpacesAdapter::new(&cx);
+            let list: &mut [Box<dyn ardia_state::sync_engine::Adapter>] = &mut [Box::new(adapter)];
+            self.sync_one(inner, SPACES_SCOPE, vault, &log, list, Some(view))?;
+            if !adapters::spaces::became_another_computer(&mut inner.doc.lock(), &inner.scopes) {
+                return Ok(());
+            }
+        }
+    }
+
     fn cycle_scopes(
         &self,
         vault: &Vault,
@@ -1806,6 +1837,7 @@ impl SyncEngine {
                     });
             }
             writer.owe_acks(retired.unlinked);
+            adapters::spaces::note_spaces(&mut meta, &state, &self.details.machine, now_ms());
             links::app_scope_of(&mut meta, scopes, now_ms());
             links::freeze_removals(&mut meta, scopes, &state);
         }
@@ -1824,6 +1856,7 @@ impl SyncEngine {
             Some(&view),
         )?;
         drop(app_list);
+        self.sync_spaces(&mut inner, vault, device, &view)?;
         {
             let Inner {
                 doc,
@@ -2004,6 +2037,7 @@ impl SyncEngine {
             }
             writer.consent_from(ardia_telemetry::counts::consent_in_scope());
             let here = self.host.state();
+            adapters::spaces::note_spaces(&mut fresh, &here, &self.details.machine, now_ms());
             session_marks::mark_new_sync(&mut fresh, writer, here.sync_mark());
             writer.outside().using(Some(device), Some(folder));
             let setup = store::new_setup();
@@ -2094,7 +2128,8 @@ impl SyncEngine {
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
-            (doc.enabled && inner.status.state == SyncState::Locked)
+            let copied = adapters::spaces::copied_from_elsewhere(&doc, &self.details.machine);
+            (doc.enabled && inner.status.state == SyncState::Locked && !copied)
                 .then(|| (doc.device_id.clone(), doc.folder.clone()))
         };
         let (device, folder, rejoin) = match locked {
