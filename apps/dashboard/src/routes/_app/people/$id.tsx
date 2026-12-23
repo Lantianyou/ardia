@@ -53,6 +53,7 @@ function PersonPage() {
         <Avatar id={id} size={56} />
         <PageHeader title={identity.name} description={<span className="font-mono text-xs">{id}</span>} />
       </div>
+      {first.data?.buildsProblem ? <p className="text-xs text-muted-foreground">{first.data.buildsProblem}</p> : null}
 
       {first.isError ? <SectionError error={first.error} onRetry={() => first.refetch()} /> : null}
       {first.data === null ? <Card className="px-5 py-6 text-sm text-muted-foreground shadow-none">No events from this install.</Card> : null}
