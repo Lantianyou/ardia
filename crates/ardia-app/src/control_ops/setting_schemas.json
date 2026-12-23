@@ -1352,7 +1352,7 @@
     "thin"
    ]
   },
-  "default": "system",
+  "default": "thin",
   "writable": true,
   "synced": true
  },
@@ -1736,6 +1736,15 @@
    "type": "boolean"
   },
   "default": false,
+  "writable": true,
+  "synced": false
+ },
+ {
+  "key": "littleArdiaStaysOnTop",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
   "writable": true,
   "synced": false
  },

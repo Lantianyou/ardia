@@ -38,8 +38,10 @@ mod features;
 mod flight;
 mod groups;
 mod library;
+mod listed_icons;
 mod logging;
 mod omnibox;
+mod ranked_tabs;
 mod remote;
 mod remote_suggestions;
 mod site_searches;
@@ -201,5 +203,7 @@ mod delivery_tests;
 mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod main_thread_tests;
 #[cfg(test)]
 mod tests;
