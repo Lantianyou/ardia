@@ -30,6 +30,11 @@ on:
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "scripts/windows/**"
+      - "!scripts/windows/engine/**"
+      - "scripts/windows/engine/prebuilt.json"
+      - "scripts/windows/engine/inputs/Ardia.ico"
+      - "!scripts/windows/film-gpui.ps1"
+      - "!scripts/windows/keep-in-front.ps1"
       - "scripts/release/windows-*"
       - "scripts/verify-packaged-features.mjs"
       - "scripts/lib/control-start.mjs"
@@ -40,6 +45,7 @@ on:
       - "scripts/ci/gpui-plan.py"
       - "scripts/ci/gpui-tests.py"
       - ".github/actions/rust-env/**"
+      - "!.github/actions/rust-env/install-nextest/**"
       - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
       - ".github/actions/ubo/**"
@@ -654,17 +660,22 @@ jobs:
           [[ -f "$verifier" && -s "$verifier" ]] || { echo "::error::Missing or empty update verifier"; exit 1; }
           stage_bin() { cp -f "$1" "$2"; }
           stage_bin "$verifier" "$bins/ardia-update-verify.exe"
-          stage_bin "$RUNNER_TEMP/win-verify/ardia_update_verify.pdb" "$bins/ardia_update_verify.pdb"
           stage_bin "target/$TARGET/$APP_PROFILE/ardia_app_host.dll" "$bins/ardia_app_host.dll"
-          stage_bin "target/$TARGET/$APP_PROFILE/ardia_app_host.pdb" "$bins/ardia_app_host.pdb"
-          node scripts/windows/app-symbols.mjs check "$bins/ardia-update-verify.exe" "$bins/ardia_update_verify.pdb" "$bins/ardia_app_host.dll" "$bins/ardia_app_host.pdb"
+          zstd_files=(ardia_app_host.dll ardia-update-verify.exe)
+          if [[ "${FULL:-false}" == true ]]; then
+            stage_bin "$RUNNER_TEMP/win-verify/ardia_update_verify.pdb" "$bins/ardia_update_verify.pdb"
+            stage_bin "target/$TARGET/$APP_PROFILE/ardia_app_host.pdb" "$bins/ardia_app_host.pdb"
+            node scripts/windows/app-symbols.mjs check "$bins/ardia-update-verify.exe" "$bins/ardia_update_verify.pdb" "$bins/ardia_app_host.dll" "$bins/ardia_app_host.pdb"
+            zstd_files+=(ardia_app_host.pdb ardia_update_verify.pdb)
+          fi
           rm -f "$work/zstd.started" "$work/zstd.status" "$work/zstd.status.part" "$work/zstd.log"
           if command -v zstd >/dev/null; then
             touch "$work/zstd.started"
-            nohup bash -s -- "$bins" "$work/zstd.status" >"$work/zstd.log" 2>&1 </dev/null <<'BASH' &
-            cd "$1" && zstd -T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb
+            nohup bash -s -- "$bins" "$work/zstd.status" "${zstd_files[@]}" >"$work/zstd.log" 2>&1 </dev/null <<'BASH' &
+            dir=$1 status=$2; shift 2
+            cd "$dir" && zstd -T0 -1 "$@"
             rc=$?
-            echo "$rc" > "$2.part" && mv "$2.part" "$2"
+            echo "$rc" > "$status.part" && mv "$status.part" "$status"
           BASH
           fi
       - &prune-windows-cache
@@ -724,7 +735,11 @@ jobs:
               export PATH="/c/ProgramData/chocolatey/bin:$PATH"
             fi
             cd "$RUNNER_TEMP/win-bins"
-            zstd -T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb
+            zstd_files=(ardia_app_host.dll ardia-update-verify.exe)
+            if [[ "${FULL:-false}" == true ]]; then
+              zstd_files+=(ardia_app_host.pdb ardia_update_verify.pdb)
+            fi
+            zstd -T0 -1 "${zstd_files[@]}"
           fi
       - if: ${{ success() && env.PACKAGE_BUILD == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -849,7 +864,11 @@ jobs:
             export PATH="/c/ProgramData/chocolatey/bin:$PATH"
           fi
           cd "$RUNNER_TEMP/win-bins"
-          zstd -d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst
+          zstd_files=(ardia_app_host.dll.zst ardia-update-verify.exe.zst)
+          if [[ "${FULL:-false}" == true ]]; then
+            zstd_files+=(ardia_app_host.pdb.zst ardia_update_verify.pdb.zst)
+          fi
+          zstd -d "${zstd_files[@]}"
       - id: ubo
         if: env.PACKAGE_BUILD == 'true'
         uses: ./.github/actions/ubo

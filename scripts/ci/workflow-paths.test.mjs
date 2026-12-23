@@ -1714,7 +1714,10 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     assert.equal(upload.with.name, "linux-ci-bins-${{ env.CPU }}");
     assert.equal(upload.with.path, "${{ runner.temp }}/linux-bins-archive/linux-bins.tar.zst");
     assert.equal(upload.with["compression-level"], 0);
-    assert.match(build.steps.find((step) => step.id === "build").run, /tar -C "\$bins" -I 'zstd -T0 -3' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" libardia_app_host\.so libardia_app_host\.so\.debug ardia-update-verify/);
+    const buildStep = build.steps.find((step) => step.id === "build");
+    assert.equal(buildStep.env.ARDIA_SKIP_SYMBOLS, "${{ (needs.identity.outputs.main_thread_waits != 'true' && env.RELEASE_MODE != 'true') && '1' || '0' }}");
+    assert.match(buildStep.run, /if \[ "\$\{ARDIA_SKIP_SYMBOLS:-0\}" != 1 \]; then\n\s+cp "\$app_lib\.debug" "\$bins\/libardia_app_host\.so\.debug"\n\s+archive_files\+=\(libardia_app_host\.so\.debug\)\nfi/);
+    assert.match(buildStep.run, /tar -C "\$bins" -I 'zstd -T0 -1' -cf "\$RUNNER_TEMP\/linux-bins-archive\/linux-bins\.tar\.zst" "\$\{archive_files\[@\]\}"/);
     assert.doesNotMatch(upload.if, /RELEASE_MODE/);
     const packages = jobs[`release-packages-${cpu}`];
     const flatpak = jobs[`release-flatpak-${cpu}`];
@@ -2769,7 +2772,7 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
         VERIFIER_READY=$(sed -n 's/^ready=//p' "$GITHUB_OUTPUT")
       `;
       const result = spawnSync("bash", ["-eo", "pipefail", "-c", stub + build.run], {
-        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
+        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, FULL: "true", APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
           GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -2781,6 +2784,32 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.pdb")));
       assert.ok(existsSync(join(dir, "symbols-checked")));
     }
+    const fastDir = mkdtempSync(join(tmpdir(), "windows verifier fast "));
+    t.after(() => rmSync(fastDir, { recursive: true, force: true }));
+    const [fastBin, fastPdb] = restore.with.path.trim().split("\n").map((path) => path.replace("${{ runner.temp }}", fastDir));
+    mkdirSync(dirname(fastBin), { recursive: true });
+    writeFileSync(fastBin, "cached");
+    writeFileSync(fastPdb, "symbols");
+    const fastStub = `
+      cargo() {
+        mkdir -p "target/$TARGET/$APP_PROFILE"
+        echo host > "target/$TARGET/$APP_PROFILE/ardia_app_host.dll"
+        echo symbols > "target/$TARGET/$APP_PROFILE/ardia_app_host.pdb"
+      }
+      node() { echo unexpected > "$RUNNER_TEMP/node-called"; return 43; }
+      pwsh() { return 42; }
+      VERIFIER_READY=true
+    `;
+    const fastResult = spawnSync("bash", ["-eo", "pipefail", "-c", fastStub + build.run], {
+      cwd: fastDir, encoding: "utf8", env: { ...process.env, ...env, FULL: "false", APP_PROFILE: "ci-package", RUNNER_TEMP: fastDir,
+        GITHUB_OUTPUT: join(fastDir, "output"), GITHUB_STEP_SUMMARY: join(fastDir, "summary") },
+    });
+    assert.equal(fastResult.status, 0, fastResult.stdout + fastResult.stderr);
+    assert.ok(existsSync(join(fastDir, "win-bins/ardia_app_host.dll")));
+    assert.ok(existsSync(join(fastDir, "win-bins/ardia-update-verify.exe")));
+    assert.ok(!existsSync(join(fastDir, "win-bins/ardia_app_host.pdb")));
+    assert.ok(!existsSync(join(fastDir, "win-bins/ardia_update_verify.pdb")));
+    assert.ok(!existsSync(join(fastDir, "node-called")));
   }
 });
 
@@ -2792,7 +2821,7 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   const dir = mkdtempSync(join(tmpdir(), "windows binaries "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "win-bins"));
-  const checkZstd = (step, args) => {
+  const checkZstd = (step, args, extraEnv = {}) => {
     const stub = `
       PATH=/missing
       choco() {
@@ -2801,20 +2830,22 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
       }
     `;
     const result = spawnSync("bash", ["-ec", stub + step.run], {
-      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir },
+      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, ...extraEnv },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), args);
   };
   assert.equal(build[upload].with.path, "${{ runner.temp }}/win-bins/*.zst");
   assert.equal(build[upload].with["compression-level"], 0);
-  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe", { FULL: "false" });
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe ardia_app_host.pdb ardia_update_verify.pdb", { FULL: "true" });
   for (const id of ["gpui-x64", "gpui-x64-smoke"]) {
     const { steps } = jobs[id];
     const download = artifact(steps);
     assert.equal(steps[download].with.path, "${{ runner.temp }}/win-bins");
     assert.equal(steps[download + 1].if, steps[download].if);
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst", { FULL: "false" });
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst ardia_app_host.pdb.zst ardia_update_verify.pdb.zst", { FULL: "true" });
     assert.ok(download + 1 < steps.findIndex((step) => step.id === "assemble"));
   }
   const armBuild = jobs["gpui-arm64-build"].steps;
@@ -2823,13 +2854,37 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
     "${{ runner.temp }}/win-bins/*.zst", "${{ runner.temp }}/win-bins/vc-redist",
   ]);
   assert.equal(armBuild[armUpload].with["compression-level"], 0);
-  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
+  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe", { FULL: "false" });
+  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe ardia_app_host.pdb ardia_update_verify.pdb", { FULL: "true" });
   const armPackage = jobs["gpui-arm64"].steps;
   const armDownload = armPackage.findIndex((step) => step.with?.name === "windows-arm64-bins");
   assert.equal(armPackage[armDownload].with.path, "${{ runner.temp }}/win-bins");
   assert.equal(armPackage[armDownload + 1].if, armPackage[armDownload].if);
-  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
+  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst", { FULL: "false" });
+  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst ardia_app_host.pdb.zst ardia_update_verify.pdb.zst", { FULL: "true" });
   assert.ok(armDownload + 1 < armPackage.findIndex((step) => step.id === "assemble"));
+});
+
+test("Linux and Windows package triggers drop unused actions and scripts and Windows cache uses zstd -1", () => {
+  const linuxTriggers = triggerPaths(workflow("linux.yml"), "pull_request");
+  assert.ok(!matched(linuxTriggers, ".github/actions/rust-env/action.yml"));
+  assert.ok(!matched(linuxTriggers, ".github/actions/rust-cache-save/action.yml"));
+  const linuxDepth = YAML.parse(workflow("linux.yml")).jobs.identity.steps.find((step) => step.id === "depth").with.script;
+  assert.ok(linuxDepth.includes('"--package", "linux", "--base", base, "--push"'));
+  const windowsTriggers = triggerPaths(workflow("windows.yml"), "pull_request");
+  assert.ok(!matched(windowsTriggers, ".github/actions/rust-env/install-nextest/action.yml"));
+  assert.ok(matched(windowsTriggers, ".github/actions/rust-env/action.yml"));
+  assert.ok(matched(windowsTriggers, ".github/actions/rust-env/windows-cache.sh"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/engine/05-build.sh"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/engine/patches/sample.patch"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/film-gpui.ps1"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/keep-in-front.ps1"));
+  assert.ok(matched(windowsTriggers, "scripts/windows/engine/prebuilt.json"));
+  assert.ok(matched(windowsTriggers, "scripts/windows/engine/inputs/Ardia.ico"));
+  assert.ok(matched(windowsTriggers, "scripts/windows/assemble-gpui.ps1"));
+  const cacheScript = repoFile(".github/actions/rust-env/windows-cache.sh");
+  assert.match(cacheScript, /zstd\.exe -T0 -1 --long=27 -q > "\$archive\.zst"/);
+  assert.doesNotMatch(cacheScript, /zstd\.exe -T0 -3 --long=27/);
 });
 
 test("Windows sparse checkouts keep build inputs separate from packaging and smoke inputs", (t) => {
