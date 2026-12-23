@@ -355,7 +355,9 @@ def on_runner(options):
         for side in ("before", "after"):
             result[side] = film(device, side, apks[side], settings, steps)
         device.adb("emu", "kill", may_fail=True)
-        until(lambda: emulator.poll() is not None, 60)
+        if not until(lambda: emulator.poll() is not None, 60):
+            emulator.kill()
+            emulator.wait()
     except Exception as error:
         result["failed"] = str(error)
     (OUT / "result.json").write_text(json.dumps(result, indent=2))
