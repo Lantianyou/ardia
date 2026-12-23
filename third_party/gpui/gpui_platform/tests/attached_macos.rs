@@ -102,11 +102,13 @@ mod macos {
         }
         if std::env::args().any(|arg| arg == "--cv-display-link") {
             cv_display_link_fallback_renders_and_handles_occlusion();
+            a_window_shown_without_notice_draws_again_on_input(148);
             a_frame_moves_the_traffic_lights_as_it_presents(113);
             return;
         }
         if std::env::args().any(|arg| arg == "--display-link-close") {
             hosted_window_will_close_stops_display_link_immediately();
+            a_window_shown_without_notice_draws_again_on_input(149);
             return;
         }
         if std::env::args().any(|arg| arg == "--material-onset") {
@@ -204,6 +206,7 @@ mod macos {
         a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration();
         hosted_window_can_be_replaced_at_once();
         hosted_window_will_close_stops_display_link_immediately();
+        a_window_shown_without_notice_draws_again_on_input(149);
         let fallback = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--cv-display-link")
             .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
@@ -2725,6 +2728,57 @@ mod macos {
             set_host_visible(&host, false);
             assert_eq!(window.debug_state()["frame_source"]["attached"], false);
         }
+    }
+
+    fn a_window_shown_without_notice_draws_again_on_input(id: u64) {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, id, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        let wake = window.frame_waker().unwrap();
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
+        scene.finish();
+        let owed = Rc::new(Cell::new(true));
+        window.on_request_frame(Box::new({
+            let window = Rc::downgrade(&window);
+            let owed = owed.clone();
+            move |_| {
+                if !owed.get() {
+                    return;
+                }
+                if window.upgrade().unwrap().draw(&scene) {
+                    owed.set(false);
+                } else {
+                    wake();
+                }
+            }
+        }));
+        set_host_visible(&host, true);
+        window.schedule_frame();
+        assert!(run_main_queue_until(|| !owed.get()));
+        set_host_visible(&host, false);
+        assert!(window.presentation_health().drawables_parked);
+        owed.set(true);
+        window.schedule_frame();
+        run_main_queue(0.1);
+        assert!(owed.get(), "a hidden window draws nothing");
+        HOST_VISIBLE.set(true);
+        window.schedule_frame();
+        run_main_queue(0.5);
+        let source = window.debug_state()["frame_source"]["kind"].clone();
+        let woke = !owed.get();
+        let recovered = !woke && window.recover_frame_source();
+        window.schedule_frame();
+        println!(
+            "attached_macos: {source} shown without notice: drew after the wake {woke}, restarted {recovered}"
+        );
+        assert!(
+            run_main_queue_until(|| !owed.get()),
+            "{source}: a window macOS shows again without saying so draws on the next input: {}",
+            window.debug_state()
+        );
+        set_host_visible(&host, false);
     }
 
     fn a_frame_moves_the_traffic_lights_as_it_presents(id: u64) {
