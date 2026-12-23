@@ -360,19 +360,80 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
-  @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
-  func unreadExpoKey() async throws {
-    let scratch = try Scratch()
-    defer { scratch.remove() }
-    let (runtime, _) = await scratch.openRuntime()
+  func writeExpo(_ scratch: Scratch) throws -> Data {
     let bookmark = try pair(scratch).folderBookmark
     SyncPairingStore(directory: scratch.paths.sync).remove()
     let expo: [String: Any] = [
       "deviceId": device, "enabled": true, "folder": ["bookmark": bookmark.base64EncodedString(), "name": "Ardia Sync"],
     ]
-    try JSONSerialization.data(withJSONObject: expo)
-      .write(to: scratch.paths.sync.appending(path: LegacySyncPairing.expoFile))
+    let data = try JSONSerialization.data(withJSONObject: expo)
+    try data.write(to: scratch.paths.sync.appending(path: LegacySyncPairing.expoFile))
     try items.write(entropy, to: .expoSyncEntropy(deviceId: device))
+    return data
+  }
+
+  func setReadable(_ readable: Bool, _ name: String, _ scratch: Scratch) throws {
+    try FileManager.default.setAttributes(
+      [.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: scratch.paths.sync.appending(path: name).path(percentEncoded: false))
+  }
+
+  @Test("An Expo sync file that couldn't be read at launch is read again, and the pairing carries over")
+  func unreadExpoFile() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
+    try setReadable(false, LegacySyncPairing.expoFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    #expect(sync.health == .off)
+    try setReadable(true, LegacySyncPairing.expoFile, scratch)
+    await sync.cycleNow()
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.session != nil)
+    await runtime.close()
+  }
+
+  @Test("An Expo pairing that was already handled isn't carried over again when its marker can't be read")
+  func unreadHandledMarker() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let expo = try writeExpo(scratch)
+    try Data(LegacySyncPairing.fingerprint(expo).utf8).write(to: scratch.paths.sync.appending(path: LegacySyncPairing.handledFile))
+    try setReadable(false, LegacySyncPairing.handledFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    #expect(sync.health == .off)
+    await runtime.close()
+  }
+
+  @Test("A pairing isn't stamped as if the Expo sync file were missing when that file can't be read")
+  func unreadExpoStamp() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
+    var pairing = try pair(scratch)
+    pairing.expoSeen = nil
+    try SyncPairingStore(directory: scratch.paths.sync).save(pairing)
+    try items.write(try derived(entropy), to: material)
+    try setReadable(false, LegacySyncPairing.expoFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.pairing?.expoSeen == nil)
+    await runtime.close()
+  }
+
+  @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
+  func unreadExpoKey() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
     items.state.withLock { $0.readProblem = .unavailable }
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
     await sync.start()
