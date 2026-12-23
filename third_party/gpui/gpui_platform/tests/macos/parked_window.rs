@@ -314,6 +314,9 @@ pub(super) fn every_order() {
 }
 
 pub(super) fn run() {
+    let hidden = walk(152, APART, &MISSED.map(<[Step]>::to_vec));
+    assert_eq!(hidden, 0);
+    println!("attached_macos: a parked window recovers without its display link");
     let walked = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--parked-window")
         .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
@@ -321,7 +324,4 @@ pub(super) fn run() {
         .status()
         .expect("the walk runs");
     assert!(walked.success());
-    let hidden = walk(152, APART, &MISSED.map(<[Step]>::to_vec));
-    assert_eq!(hidden, 0);
-    println!("attached_macos: a parked window recovers without its display link");
 }
