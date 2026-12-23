@@ -54,7 +54,9 @@ impl ProgramControlBook {
 
     fn restore_asked(&mut self) {
         let statuses = self.statuses_applied();
-        self.writes.lock().restore.asked_after = Some(statuses);
+        let restore = &mut self.writes.lock().restore;
+        restore.wanted = false;
+        restore.asked_after = Some(statuses);
     }
 
     fn restore_ended(&mut self) -> Option<u64> {
@@ -188,5 +190,50 @@ impl AppCoordinator {
         let writes = self.bridge.lock().program_control.writes();
         writes.lock().ask_to_stop_unless_on(consent);
         self.sync_control_server();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked_with_a_late_wish_then_taken() -> ProgramControlBook {
+        let mut book = ProgramControlBook::default();
+        assert!(book.want_restore(false));
+        assert!(book.take_restore());
+        assert!(book.want_restore(true));
+        book.restore_asked();
+        book.server_changed(&json!({
+            "state": "off",
+            "connections": 0,
+            "generation": 1,
+            "reason": "The control server stopped.",
+        }));
+        book
+    }
+
+    #[test]
+    fn a_wish_between_taking_and_asking_never_moves_the_first_baseline() {
+        let mut book = asked_with_a_late_wish_then_taken();
+        assert!(!book.take_restore(), "the engine would be asked twice");
+        assert_eq!(book.restore_ended(), Some(0));
+        assert!(book.server_taken_since(0), "the lost server was hidden");
+        let mut ended_first = asked_with_a_late_wish_then_taken();
+        assert_eq!(ended_first.restore_ended(), Some(0));
+        assert!(
+            !ended_first.take_restore(),
+            "the engine would be asked again after it lost its server"
+        );
+    }
+
+    #[test]
+    fn a_wish_while_the_engine_is_asked_never_outlives_the_request() {
+        let mut book = ProgramControlBook::default();
+        assert!(book.want_restore(false));
+        assert!(book.take_restore());
+        book.restore_asked();
+        assert!(!book.want_restore(true));
+        assert_eq!(book.restore_ended(), Some(0));
+        assert!(!book.take_restore());
     }
 }
