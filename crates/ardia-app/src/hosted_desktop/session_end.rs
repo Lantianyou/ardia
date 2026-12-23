@@ -12,7 +12,7 @@ use crate::coordinator::quit::saving::save_everything_by;
 
 const LIMIT: Duration = Duration::from_secs(2);
 const ASKED: u8 = 1;
-const RAISED_HERE: u8 = 2;
+const ASKED_BY_ARDIA: u8 = 2;
 const SAVED: u8 = 3;
 const STOPPED: u8 = 4;
 
@@ -129,14 +129,21 @@ extern "C" fn on_sigterm(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mu
         let kept = *errno;
         let me = libc::getpid();
         if me == OWNER.load(Ordering::Relaxed) {
-            let raised_here = (*info).si_code == libc::SI_TKILL && (*info).si_pid() == me;
-            let what = if raised_here { RAISED_HERE } else { ASKED };
-            tell(WAKE.load(Ordering::Relaxed), what);
+            tell(WAKE.load(Ordering::Relaxed), asked_by(&*info, me));
         } else {
             libc::signal(signal, libc::SIG_DFL);
             libc::raise(signal);
         }
         *errno = kept;
+    }
+}
+
+fn asked_by(info: &libc::siginfo_t, me: libc::pid_t) -> u8 {
+    let names_its_sender = matches!(info.si_code, libc::SI_USER | libc::SI_TKILL);
+    if names_its_sender && unsafe { info.si_pid() } == me {
+        ASKED_BY_ARDIA
+    } else {
+        ASKED
     }
 }
 
@@ -152,7 +159,7 @@ fn save_when_asked(
     limit: Duration,
     save: impl FnOnce(Instant) -> bool + Send + 'static,
 ) {
-    if !matches!(next(&mut woken, None), Some(ASKED | RAISED_HERE)) {
+    if !matches!(next(&mut woken, None), Some(ASKED | ASKED_BY_ARDIA)) {
         return;
     }
     let deadline = Instant::now() + limit;
@@ -162,7 +169,7 @@ fn save_when_asked(
         }
     }));
     if saving.is_ok() {
-        while next(&mut woken, Some(deadline)) == Some(RAISED_HERE) {}
+        while next(&mut woken, Some(deadline)) == Some(ASKED_BY_ARDIA) {}
     }
     let _ = swap_handler(Some(engines));
     unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
@@ -237,8 +244,17 @@ mod tests {
         println!("\nSAID {what}");
     }
 
-    fn terminate(process: libc::pid_t) {
-        assert_eq!(unsafe { libc::kill(process, libc::SIGTERM) }, 0);
+    fn terminate_from_outside(process: libc::pid_t) {
+        let sent = Command::new("sh")
+            .args(["-c", "kill -TERM \"$0\"", &process.to_string()])
+            .status();
+        assert!(sent.unwrap().success());
+    }
+
+    fn terminate_from_inside() {
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        let me = std::process::id().cast_signed();
+        assert_eq!(unsafe { libc::kill(me, libc::SIGTERM) }, 0);
     }
 
     fn open_tab(app: &AppCoordinator) {
@@ -287,7 +303,7 @@ mod tests {
             _ => spawn,
         };
         let limit = match scenario {
-            "stuck" | "outlived" | "raised while it saves" => SOON,
+            "stuck" | "outlived" | "asked again from inside" => SOON,
             "quitting" => Duration::from_secs(5),
             _ => NEVER,
         };
@@ -307,9 +323,14 @@ mod tests {
             app.pump();
             assert!(app.store().flush(GIVE_UP));
         }
-        let held = ["stuck", "asked twice", "outlived", "raised while it saves"]
-            .contains(&scenario)
-            .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
+        let held = [
+            "stuck",
+            "asked twice",
+            "outlived",
+            "asked again from inside",
+        ]
+        .contains(&scenario)
+        .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
         match scenario {
             "before the first window" => {}
             "quitting" => {
@@ -331,7 +352,7 @@ mod tests {
                         unsafe { libc::pause() };
                     }
                 }
-                terminate(copy);
+                terminate_from_outside(copy);
                 let mut ended = 0;
                 assert_eq!(unsafe { libc::waitpid(copy, &mut ended, 0) }, copy);
                 assert!(libc::WIFSIGNALED(ended));
@@ -347,19 +368,19 @@ mod tests {
             _ => open_tab(&app),
         }
         LIMIT_ENDS.set(Instant::now() + limit).unwrap();
-        if scenario == "raised" {
-            unsafe { libc::raise(libc::SIGTERM) };
+        if scenario == "asked from inside" {
+            terminate_from_inside();
         } else {
-            terminate(me);
+            terminate_from_outside(me);
         }
         match (scenario, &held) {
-            ("raised while it saves", Some((saving, _))) => {
+            ("asked again from inside", Some((saving, _))) => {
                 saving.recv_timeout(GIVE_UP).unwrap();
-                unsafe { libc::raise(libc::SIGTERM) };
+                terminate_from_inside();
             }
             ("asked twice", Some((saving, _))) => {
                 saving.recv_timeout(GIVE_UP).unwrap();
-                terminate(me);
+                terminate_from_outside(me);
             }
             ("outlived", Some((_, finish_saving))) => {
                 while is_ours() {
@@ -429,18 +450,43 @@ mod tests {
     }
 
     #[test]
-    fn a_second_sigterm_goes_on_to_chromium_at_once() {
+    fn a_second_sigterm_from_outside_goes_on_to_chromium_at_once() {
         let ran = run_fresh("asked twice");
         assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
     }
 
     #[test]
-    fn a_library_that_raises_sigterm_asks_for_the_save_but_never_cuts_it_short() {
-        let asks = run_fresh("raised");
+    fn a_sigterm_that_doesnt_name_its_sender_counts_as_one_from_outside() {
+        let me = std::process::id().cast_signed();
+        let sent = |code, sender| {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let info = &raw mut info;
+            unsafe {
+                (*info).si_code = code;
+                let pid = std::mem::offset_of!(libc::siginfo_t, si_code) + size_of::<i32>();
+                let pid = pid.next_multiple_of(align_of::<libc::siginfo_t>());
+                info.cast::<u8>().add(pid).cast::<i32>().write(sender);
+                assert_eq!((*info).si_pid(), sender);
+                asked_by(&*info, me)
+            }
+        };
+        for code in [libc::SI_USER, libc::SI_TKILL] {
+            assert_eq!(sent(code, me), ASKED_BY_ARDIA);
+            assert_eq!(sent(code, me + 1), ASKED);
+            assert_eq!(sent(code, 0), ASKED);
+        }
+        for code in [libc::SI_KERNEL, libc::SI_QUEUE, libc::SI_TIMER] {
+            assert_eq!(sent(code, me), ASKED);
+        }
+    }
+
+    #[test]
+    fn a_sigterm_from_ardia_itself_asks_for_the_save_but_never_cuts_it_short() {
+        let asks = run_fresh("asked from inside");
         assert_eq!(asks.code, Some(WITHIN_THE_LIMIT), "{}", asks.said);
         assert!(asks.session.contains(LATE_TAB), "{}", asks.session);
-        let cuts = run_fresh("raised while it saves");
+        let cuts = run_fresh("asked again from inside");
         assert_eq!(cuts.code, Some(AT_THE_LIMIT), "{}", cuts.said);
     }
 
