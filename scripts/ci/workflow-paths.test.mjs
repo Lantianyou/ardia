@@ -5584,7 +5584,7 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
   ];
   const selected = sparseSelection(t, (name) => targets.find((item) => item.name === name).step.with);
   for (const { name, step } of targets) {
-    assert.equal(step.with.filter, "blob:none", name);
+    assert.equal(step.with.filter, name === "engine-ci.yml:checks" ? undefined : "blob:none", name);
     assert.equal(step.with["sparse-checkout-cone-mode"], false, name);
     assert.deepEqual(selected(name, [...required, ...excluded]), required, name);
   }

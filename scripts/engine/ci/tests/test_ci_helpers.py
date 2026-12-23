@@ -1688,7 +1688,7 @@ esac
         pr_mac = workflow.split("\n  pr-mac:\n", 1)[1].split("\n\n  ", 1)[0]
         self.assertIn("runs-on: blacksmith-6vcpu-macos-27", pr_mac)
         checks = workflow.split("\n  checks:\n", 1)[1].split("\n\n  ", 1)[0]
-        self.assertIn("filter: blob:none", checks)
+        self.assertNotIn("filter: blob:none", checks)
         self.assertIn("sparse-checkout: &engine-sparse |", checks)
         for cmd in (
             "python3 -m unittest discover -s scripts/engine/ci/tests -v",
