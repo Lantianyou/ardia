@@ -3726,6 +3726,9 @@ impl PlatformWindow for MacWindow {
         lock.deferred_presents.invalidate_geometry();
         lock.renderer.release_chrome_surfaces();
         lock.frame_demand.request();
+        if std::env::var_os("EXP_FIX").is_some() {
+            lock.present_mode.detached();
+        }
         lock.stop_display_link();
         lock.start_display_link(&self.0);
         let armed = lock.frame_source_running() || lock.commit_request.is_pending();

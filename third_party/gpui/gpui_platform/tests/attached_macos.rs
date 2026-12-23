@@ -113,6 +113,10 @@ mod macos {
             material_motion_submits_on_the_first_display_link_callback();
             return;
         }
+        if std::env::args().any(|arg| arg == "--parked-visible") {
+            parked_visible_experiment();
+            return;
+        }
         if std::env::args().any(|arg| arg == "--parked-pages") {
             a_parked_unseen_window_keeps_placing_its_pages();
             println!("attached_macos: parked pages placed");
@@ -2670,6 +2674,165 @@ mod macos {
         assert!(run_main_queue_until(
             || window.debug_state()["frame_source"]["attached"] == true
         ));
+    }
+
+    fn pump(seconds: f64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
+        while std::time::Instant::now() < end {
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let until: *mut AnyObject =
+                    msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01_f64];
+                let mode = ns_string(c"kCFRunLoopDefaultMode");
+                let event: *mut AnyObject = msg_send![app, nextEventMatchingMask: u64::MAX, untilDate: until, inMode: &*mode, dequeue: Bool::YES];
+                if !event.is_null() {
+                    let _: () = msg_send![app, sendEvent: event];
+                }
+            }
+        }
+    }
+
+    fn shell(command: &str) {
+        let _ = std::process::Command::new("/bin/bash")
+            .args(["-c", command])
+            .status();
+    }
+
+    fn animated_window(
+        platform: &Rc<dyn Platform>,
+        id: u64,
+    ) -> (
+        Rc<dyn PlatformWindow>,
+        Rc<Cell<usize>>,
+        Rc<Cell<usize>>,
+        Rc<Cell<bool>>,
+        bool,
+    ) {
+        let handle = WindowHandle::<Blank>::new(WindowId::from(id)).into();
+        let window: Rc<dyn PlatformWindow> = platform
+            .open_window(handle, window_params(None))
+            .expect("a window")
+            .into();
+        let really = show_unfocused_on_top(&*window);
+        let (draws, links, running) = (
+            Rc::new(Cell::new(0)),
+            Rc::new(Cell::new(0)),
+            Rc::new(Cell::new(true)),
+        );
+        let wake = window.frame_waker().unwrap();
+        window.on_request_frame(Box::new({
+            let (weak, draws, links, running, wake) = (
+                Rc::downgrade(&window),
+                draws.clone(),
+                links.clone(),
+                running.clone(),
+                wake.clone(),
+            );
+            move |options| {
+                if options.target_presented_at.is_some() {
+                    links.set(links.get() + 1);
+                }
+                let window = weak.upgrade().unwrap();
+                if window.draw(&first_frame_scene()) {
+                    draws.set(draws.get() + 1);
+                }
+                if running.get() {
+                    wake();
+                }
+            }
+        }));
+        wake();
+        (window, draws, links, running, really)
+    }
+
+    fn parked_visible_experiment() {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGMainDisplayID() -> u32;
+            fn CGDisplayIsAsleep(display: u32) -> u32;
+        }
+        let asleep = || unsafe { CGDisplayIsAsleep(CGMainDisplayID()) };
+        for n in 0..8u64 {
+            let keep_awake = n % 2 == 0;
+            let scenario = format!("#{n} keep_awake={keep_awake}");
+            let mut display = std::process::Command::new("/tmp/vdisplay")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("a virtual display");
+            pump(2.0);
+            let platform = MacPlatform::new_attached();
+            let (window, draws, links, running, really) = animated_window(&platform, 920 + n);
+            unsafe {
+                let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+                let count: usize = msg_send![screens, count];
+                let last: *mut AnyObject = msg_send![screens, objectAtIndex: count - 1];
+                let at: Rect = msg_send![last, frame];
+                let _: () = msg_send![gpui_ns_window(&*window), setFrameOrigin: Point { x: at.x + 40., y: at.y + 40. }];
+            }
+            pump(1.0);
+            println!(
+                "EXP {scenario} | on second display visible={really} draws={}",
+                draws.get()
+            );
+            shell("pmset displaysleepnow");
+            pump(2.0);
+            drop(display.stdin.take());
+            let _ = display.wait();
+            pump(1.0);
+            shell(if keep_awake {
+                "caffeinate -d -u -t 14 > /dev/null 2>&1 &"
+            } else {
+                "caffeinate -u -t 1"
+            });
+            let mut stalled = false;
+            for half in 0..10 {
+                let before = links.get();
+                pump(0.5);
+                let state = window.debug_state();
+                println!(
+                    "EXP {scenario} | {:.1}s after wake: link frames {} display_asleep={} display={} occl={} attached={} paused={}",
+                    f64::from(half) / 2. + 0.5,
+                    links.get() - before,
+                    asleep(),
+                    state["screen_display_id"],
+                    state["occlusion_state_visible"],
+                    state["frame_source"]["attached"],
+                    state["frame_source"]["paused"]
+                );
+                stalled = links.get() == before;
+            }
+            if stalled {
+                let (fresh, _, fresh_links, fresh_running, _) = animated_window(&platform, 950 + n);
+                pump(0.7);
+                println!(
+                    "EXP {scenario} | STALLED: a brand-new window's link frames {} display_asleep={}",
+                    fresh_links.get(),
+                    asleep()
+                );
+                fresh_running.set(false);
+                drop(fresh);
+                let before = draws.get();
+                let recovered = window.recover_frame_source();
+                pump(0.7);
+                println!(
+                    "EXP {scenario} | recovery={recovered} drew {} display_asleep={}",
+                    draws.get() - before,
+                    asleep()
+                );
+                shell("caffeinate -d -u -t 3 > /dev/null 2>&1 &");
+                let before = draws.get();
+                pump(1.5);
+                println!(
+                    "EXP {scenario} | display woken again: drew {} display_asleep={}",
+                    draws.get() - before,
+                    asleep()
+                );
+            }
+            running.set(false);
+            pump(0.2);
+            drop(window);
+            drain_window_teardown(platform.as_ref());
+        }
     }
 
     fn hosted_window_will_close_stops_display_link_immediately() {
