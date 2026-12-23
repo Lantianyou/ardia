@@ -5511,7 +5511,7 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
   const seedTree = YAML.parse(workflow("engine-seed-tree.yml"));
   const seriesBase = YAML.parse(workflow("engine-series-base.yml"));
   const targets = [
-    ...["plan", "pr-tree", "pr-mac", "main-tree", "main-mac"].map((id) => ({
+    ...["checks", "plan", "pr-tree", "pr-mac", "main-tree", "main-mac"].map((id) => ({
       name: `engine-ci.yml:${id}`,
       step: engineCi.jobs[id].steps.find((s) => s.uses?.startsWith("actions/checkout@")),
     })),
@@ -5549,6 +5549,13 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
     "packages/core-rs/BUILD.gn",
     "apps/browser/assets/offline-game/index.html",
     ".github/engine-ci/age-recipient.txt",
+    "scripts/engine/ci/tests/test_ci_helpers.py",
+    "scripts/engine/pgo/test_pgo.py",
+    "scripts/benchmarks/desktop/pgo-train.test.mjs",
+    ".github/vouch/engine.test.cjs",
+    ".github/TEAM.td",
+    ".github/VOUCHED.td",
+    ".agents/skills/optimize-ci/scripts/audit.py",
   ]);
   const repoFiles = tracked();
   for (const platform of ["macos", "linux", "win"]) {
