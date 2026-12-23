@@ -17,7 +17,7 @@ fn inks(
     let Some(SetupCode::Entering { input, .. }) = &view.setup_code else {
         panic!("the setup code field is open");
     };
-    let field = input.read(cx).style().text;
+    let field = input.read(cx).style().caret;
     let accent = ProfileColor::Plum.spec().swatch;
     let preview = view.mock.preset_look(true, accent).t.text_primary;
     (view.look.p.text, field, preview)
