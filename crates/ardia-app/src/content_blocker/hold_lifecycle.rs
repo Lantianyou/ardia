@@ -1,6 +1,7 @@
 use std::sync::Weak;
 
-use ardia_engine::{EngineProfileId, ProfileCommand};
+use ardia_engine::{EngineProfileId, ProfileCommand, Services};
+use ardia_ui::site::model::ContentBlockerCommand;
 
 use crate::coordinator::AppCoordinator;
 
@@ -25,7 +26,30 @@ pub(super) async fn lists_settled(
         .map_err(|error| format!("uBlock Origin's lists didn't finish reloading: {error}"))
 }
 
+pub(super) fn finish_switching(switching: Option<Weak<AppCoordinator>>, certain: bool) {
+    if certain && let Some(me) = switching.and_then(|me| me.upgrade()) {
+        me.bridge.lock().blocker.switches.finish();
+    }
+}
+
 impl AppCoordinator {
+    pub(super) fn start_switching(
+        &self,
+        command: &ContentBlockerCommand,
+    ) -> Option<Weak<AppCoordinator>> {
+        if !matches!(command, ContentBlockerCommand::SetEnabled(_)) {
+            return None;
+        }
+        self.bridge.lock().blocker.switches.start();
+        Some(self.weak())
+    }
+
+    pub(super) fn end_holds_once_loaded(&self, profile: EngineProfileId) {
+        if self.configured_default_profile() == Some(profile) {
+            self.end_holds_if_stored_off();
+        }
+    }
+
     pub(super) fn hold_blocker_navigations(&self, profile: EngineProfileId) {
         if self.blocker_extension().is_none() {
             return;
@@ -63,6 +87,57 @@ impl AppCoordinator {
                     profile,
                     Err("uBlock Origin wasn't ready in time".into()),
                 );
+            }
+        });
+        self.end_holds_if_stored_off();
+    }
+
+    pub(super) fn end_holds_if_stored_off(&self) {
+        let Some(default) = self.configured_default_profile() else {
+            return;
+        };
+        let (extension, holds, switches) = {
+            let bridge = self.bridge.lock();
+            let blocker = &bridge.blocker;
+            let (Some(extension), Some(switches)) = (
+                blocker.loaded.get(&default).cloned(),
+                blocker.switches.idle(),
+            ) else {
+                return;
+            };
+            (extension, blocker.holds.all(), switches)
+        };
+        if holds.is_empty() {
+            return;
+        }
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let Some(info) = engine
+            .profile_info(default)
+            .ok()
+            .filter(|info| !info.destroyed)
+        else {
+            return;
+        };
+        let stored = Services::new(engine.as_ref(), &info.path)
+            .extensions()
+            .component_storage(&extension, scripts::WHITELIST_KEY);
+        let me = self.weak();
+        self.spawn(async move {
+            let off = stored
+                .await
+                .is_ok_and(|answer| scripts::stored_off(&answer));
+            let Some(me) = me.upgrade().filter(|_| off) else {
+                return;
+            };
+            if me.configured_default_profile() != Some(default)
+                || me.bridge.lock().blocker.switches.idle() != Some(switches)
+            {
+                return;
+            }
+            for (profile, generation) in holds {
+                me.finish_blocker_hold(profile, Some(generation), Ok(()));
             }
         });
     }

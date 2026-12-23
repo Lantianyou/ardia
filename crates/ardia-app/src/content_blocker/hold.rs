@@ -82,6 +82,26 @@ impl<P: Copy + Eq> Launch<P> {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Switches {
+    started: u64,
+    finished: u64,
+}
+
+impl Switches {
+    pub(crate) fn start(&mut self) {
+        self.started += 1;
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.finished += 1;
+    }
+
+    pub(crate) fn idle(&self) -> Option<u64> {
+        (self.started == self.finished).then_some(self.started)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Holds<P> {
     held: Vec<(P, u64)>,
@@ -129,6 +149,10 @@ impl<P: Copy + Eq> Holds<P> {
         !self.held.is_empty()
     }
 
+    pub(crate) fn all(&self) -> Vec<(P, u64)> {
+        self.held.clone()
+    }
+
     fn take(&mut self, profile: P, timer: Option<u64>) -> bool {
         let before = self.held.len();
         self.held
@@ -139,6 +163,9 @@ impl<P: Copy + Eq> Holds<P> {
 
 #[cfg(any(test, kani))]
 const DEFAULT: usize = 0;
+
+#[cfg(any(test, kani))]
+const EVENTS: u8 = 14;
 
 #[cfg(any(test, kani))]
 #[derive(Default)]
@@ -186,6 +213,10 @@ struct Model {
     ended: [bool; 2],
     cut_short: [bool; 2],
     ready: [bool; 2],
+    switches: Switches,
+    switching: usize,
+    switched_since_asked: bool,
+    asked: Option<([Option<u64>; 2], u64)>,
 }
 
 #[cfg(any(test, kani))]
@@ -279,6 +310,37 @@ impl Model {
         self.take(profile, Some(generation), false);
     }
 
+    fn ask_stored(&mut self) {
+        if let Some(switches) = self.switches.idle() {
+            self.asked = Some((self.slots, switches));
+            self.switched_since_asked = false;
+        }
+    }
+
+    fn stored_off(&mut self) {
+        let Some((slots, switches)) = self.asked.take() else {
+            return;
+        };
+        if self.switches.idle() != Some(switches) {
+            return;
+        }
+        assert!(self.switching == 0 && !self.switched_since_asked);
+        for (profile, generation) in slots.into_iter().enumerate() {
+            self.finish(profile, generation, false);
+        }
+    }
+
+    fn switch(&mut self, starts: bool) {
+        if starts {
+            self.switches.start();
+            self.switching += 1;
+            self.switched_since_asked = true;
+        } else if self.switching > 0 {
+            self.switches.finish();
+            self.switching -= 1;
+        }
+    }
+
     fn close(&mut self) {
         self.take(1, None, false);
         self.waiting[1] = false;
@@ -296,7 +358,11 @@ impl Model {
             6 => self.inherited(true),
             7 => self.inherited(false),
             8 => self.expire(),
-            _ => self.close(),
+            9 => self.close(),
+            10 => self.ask_stored(),
+            11 => self.stored_off(),
+            12 => self.switch(true),
+            _ => self.switch(false),
         }
         for profile in 0..2 {
             assert!(!self.loads[profile] || self.slots[profile].is_some() || self.ended[profile]);
@@ -338,7 +404,7 @@ fn check(events: &[u8]) {
 #[kani::unwind(6)]
 fn every_hold_ends_and_the_launch_settles() {
     let events: [u8; 3] = kani::any();
-    kani::assume(events.iter().all(|event| *event < 10));
+    kani::assume(events.iter().all(|event| *event < EVENTS));
     check(&events);
 }
 
@@ -348,10 +414,11 @@ mod tests {
 
     #[test]
     fn every_five_step_launch_sequence_releases_each_hold_once_and_settles() {
-        for mut code in 0..10usize.pow(5) {
+        let kinds = usize::from(EVENTS);
+        for mut code in 0..kinds.pow(5) {
             let events: [u8; 5] = std::array::from_fn(|_| {
-                let event = (code % 10) as u8;
-                code /= 10;
+                let event = (code % kinds) as u8;
+                code /= kinds;
                 event
             });
             check(&events);

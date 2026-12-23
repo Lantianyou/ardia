@@ -74,6 +74,7 @@ pub struct BlockerBook {
     default_profile: Option<EngineProfileId>,
     launch: hold::Launch<EngineProfileId>,
     holds: hold::Holds<EngineProfileId>,
+    switches: hold::Switches,
     stand_in: bool,
     view: Option<ContentBlockerView>,
     session: HashMap<ProfileId, Vec<String>>,
@@ -381,6 +382,7 @@ impl AppCoordinator {
                     .blocker
                     .loaded
                     .insert(profile, id.clone());
+                self.end_holds_once_loaded(profile);
                 Ok(id)
             }
             other => {
@@ -759,6 +761,7 @@ impl AppCoordinator {
         }
         let already = self.bridge.lock().blocker.loaded.contains_key(&id);
         if already {
+            self.end_holds_if_stored_off();
             return;
         }
         self.hold_blocker_navigations(id);
@@ -1109,6 +1112,7 @@ impl AppCoordinator {
             let _ = answer.send(Err("unavailable".into()));
             return reply;
         };
+        let switching = self.start_switching(&command);
         let submitted = Arc::new(AtomicBool::new(false));
         let call = self.blocker_call_with_submission(
             default,
@@ -1124,6 +1128,7 @@ impl AppCoordinator {
             let result = call.await;
             note_blocker_write(adds_list, removes_list, &result);
             let submitted = submitted.load(Ordering::Acquire);
+            hold_lifecycle::finish_switching(switching, result.is_ok() || !submitted);
             if let Some(me) = me.upgrade()
                 && (submitted || crate::request_ticket::live())
             {

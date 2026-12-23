@@ -744,6 +744,7 @@ fn a_slow_webkit_user_filters_read_does_not_delay_settings_state() {
     );
 }
 
+const STORED: &str = "ac_component_extension_storage_read";
 const RESTORED: &str = "https://news.example/article";
 const OPENED_LATER: &str = "https://news.example/home";
 
@@ -874,6 +875,28 @@ impl RestoredLaunch {
             .collect()
     }
 
+    fn stored_whitelist_reads(&self) -> Vec<String> {
+        self.engine
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::Service {
+                    name, profile_dir, ..
+                } if name == STORED => Some(profile_dir),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer_stored_whitelist(&self) {
+        pump_until(&self.app, |app| {
+            app.poll_parked();
+            !self.engine.gate().held().is_empty()
+        });
+        self.engine.gate().stop_holding();
+        self.engine.gate().release_all();
+    }
+
     fn still_held_while_asleep(&self, profile: ardia_engine::EngineProfileId) {
         let until = Instant::now() + Duration::from_millis(600);
         while Instant::now() < until {
@@ -903,6 +926,15 @@ impl RestoredLaunch {
             vec![ardia_engine::ProfileCommand::ReleaseNavigationHoldReady]
         );
     }
+}
+
+fn stores_off(engine: &MockBrowserEngine) {
+    engine.gate().hold_services(&[STORED]);
+    engine.set_service_handler(STORED, |_, args| {
+        assert_eq!(args["key"], "netWhitelist");
+        assert!(args["id"].as_str().is_some_and(|id| !id.is_empty()));
+        Ok(json!({"value": ["news.example", ardia_app::content_blocker::scripts::OFF_DIRECTIVE]}))
+    });
 }
 
 fn store_restoring_in(
@@ -1151,4 +1183,153 @@ fn a_warm_up_that_resumes_a_pending_reload_keeps_the_page_held_until_the_lists_s
         launch.releases(restored.profile),
         vec![ardia_engine::ProfileCommand::ReleaseNavigationHoldReady]
     );
+}
+
+#[test]
+fn a_stored_off_lets_the_restored_page_go_before_ublock_origin_starts() {
+    let (store, _) = store_restoring_in("blocker-stored-off", false);
+    let launch = RestoredLaunch::start_with(store, None, stores_off);
+    let restored = launch.restored_request();
+    assert!(restored.held);
+    launch.still_held_while_asleep(restored.profile);
+    launch.answer_stored_whitelist();
+    pump_until(&launch.app, |app| {
+        app.poll_parked();
+        !launch.engine.holds_navigations(restored.profile)
+    });
+    assert!(
+        !launch
+            .app
+            .content_blocker()
+            .is_some_and(|view| view.stats.ready),
+        "uBlock Origin hasn't answered yet"
+    );
+    launch.wake_and_wait_for_ready(restored.profile);
+    assert!(launch.evaluated("listsSettled"), "the warm-up still ran");
+}
+
+#[test]
+fn a_stored_whitelist_that_is_on_or_unreadable_keeps_the_restored_page_waiting() {
+    for on in [true, false] {
+        let (store, _) = store_restoring_in("blocker-stored-on", false);
+        let launch = RestoredLaunch::start_with(store, None, |engine| {
+            stores_off(engine);
+            engine.set_service_handler(STORED, move |_, _| {
+                if on {
+                    Ok(json!({"value": ["news.example"]}))
+                } else {
+                    Err(ardia_engine::EngineError::failed("no reply"))
+                }
+            });
+        });
+        let restored = launch.restored_request();
+        launch.answer_stored_whitelist();
+        launch.still_held_while_asleep(restored.profile);
+        launch.wake_and_wait_for_ready(restored.profile);
+    }
+}
+
+#[test]
+fn a_stored_off_waits_while_blocking_is_being_switched_on() {
+    let (store, _) = store_restoring_in("blocker-switching-on", false);
+    let launch = RestoredLaunch::start_with(store, None, stores_off);
+    let restored = launch.restored_request();
+    let switching = launch
+        .app
+        .content_blocker_command(ContentBlockerCommand::SetEnabled(true));
+    launch.answer_stored_whitelist();
+    launch.still_held_while_asleep(restored.profile);
+    launch.wake_and_wait_for_ready(restored.profile);
+    assert!(settle(&launch.app, switching).is_ok());
+}
+
+#[test]
+fn a_profile_standing_in_for_the_default_never_ends_the_hold_with_its_own_stored_off() {
+    let (store, work) = store_restoring_in("blocker-stand-in-off", true);
+    let launch = RestoredLaunch::start_with(store, None, |engine| {
+        stores_off(engine);
+        engine.gate().stop_holding();
+        let default = engine
+            .default_profile()
+            .expect("the engine's default profile");
+        engine
+            .release_profile(default)
+            .expect("the engine starts without a live default");
+    });
+    let restored = launch.restored_request();
+    assert_eq!(launch.app.engine_profile(&work), Some(restored.profile));
+    launch.still_held_while_asleep(restored.profile);
+    assert!(launch.stored_whitelist_reads().is_empty());
+    launch.wake_and_wait_for_ready(restored.profile);
+}
+
+#[test]
+fn only_the_default_profiles_stored_off_ends_the_hold_of_every_profile() {
+    use ardia_state::actions::Action;
+    use ardia_state::windows::WindowKind;
+    for default_off in [true, false] {
+        let (store, work) = store_restoring_in("blocker-default-off", true);
+        let home =
+            ardia_state::ProfileId::from(store.snapshot().settings.default_profile_id.clone());
+        let launch = RestoredLaunch::start_with(store, None, |engine| {
+            stores_off(engine);
+            let default = engine
+                .default_profile()
+                .expect("the engine's default profile");
+            let default = engine.profile_info(default).expect("its folder").path;
+            engine.set_service_handler(STORED, move |dir, _| {
+                let off = (dir == default) == default_off;
+                Ok(json!({"value": off
+                    .then_some(ardia_app::content_blocker::scripts::OFF_DIRECTIVE)
+                    .into_iter()
+                    .collect::<Vec<_>>()}))
+            });
+        });
+        let restored = launch.restored_request();
+        assert_eq!(launch.app.engine_profile(&work), Some(restored.profile));
+        launch.still_held_while_asleep(restored.profile);
+        launch
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(home.clone()),
+                url: Some(OPENED_LATER.into()),
+                frame: None,
+            })
+            .expect("the default profile's window");
+        let opened = launch.request_for(OPENED_LATER);
+        assert_ne!(opened.profile, restored.profile);
+        launch.answer_stored_whitelist();
+        if default_off {
+            pump_until(&launch.app, |app| {
+                app.poll_parked();
+                !launch.engine.holds_navigations(restored.profile)
+                    && !launch.engine.holds_navigations(opened.profile)
+            });
+        } else {
+            launch.still_held_while_asleep(restored.profile);
+            launch.still_held_while_asleep(opened.profile);
+        }
+        let default = launch
+            .engine
+            .profile_info(opened.profile)
+            .expect("the default profile")
+            .path;
+        assert!(
+            launch
+                .stored_whitelist_reads()
+                .iter()
+                .all(|dir| *dir == default)
+        );
+        launch.wake_and_wait_for_ready(opened.profile);
+        pump_until(&launch.app, |app| {
+            app.poll_parked();
+            launch.evaluated_in("const want = ", restored.profile)
+                && !launch.engine.holds_navigations(restored.profile)
+        });
+        assert_eq!(
+            launch.releases(restored.profile),
+            vec![ardia_engine::ProfileCommand::ReleaseNavigationHoldReady]
+        );
+    }
 }
