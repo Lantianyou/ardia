@@ -17,7 +17,7 @@ use crate::host::{HostCommand, UiHost};
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::msg::{Emit, Msg};
 use crate::pages::links::{OpenMode, open_mode_for, open_url};
-use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::a11y::{Accessible, Live, Role};
 use crate::primitives::controls::{
     ButtonKind, MenuRow, PUSH_HEIGHT, PillButton, PushButton, popover, separator, tooltip,
 };
@@ -763,11 +763,18 @@ struct ControlPresence {
     reduce_motion: bool,
     hide_at: Option<Instant>,
     appear: Option<Motion>,
+    announces: bool,
     hide_button: HideReveal,
 }
 
 impl ControlPresence {
-    fn sync(&mut self, control: &ProgramControl, reduce_motion: bool, now: Instant) -> bool {
+    fn sync(
+        &mut self,
+        control: &ProgramControl,
+        front: bool,
+        reduce_motion: bool,
+        now: Instant,
+    ) -> bool {
         self.reduce_motion = reduce_motion;
         let appear = self.appear.get_or_insert(Motion::rest(0.0));
         let ran = self.seen_runs.is_some_and(|seen| seen != control.runs);
@@ -794,6 +801,7 @@ impl ControlPresence {
         let wanted = self.live && !control.hidden;
         if wanted && appear.target() < 1.0 {
             appear.go(1.0, CONTROL_PILL_MOTION, Curve::EaseOut, now);
+            self.announces = front;
         } else if !wanted && appear.target() > 0.0 {
             appear.go(0.0, CONTROL_PILL_MOTION, Curve::EaseInQuad, now);
         } else if !self.live && self.shown.is_some() && !appear.running(now) {
@@ -859,6 +867,7 @@ pub struct OverlayInput<'a> {
     pub overlay: &'a PageOverlay,
     pub loading: LoadingInput,
     pub control: ProgramControl,
+    pub front: bool,
 }
 
 impl PaneOverlays {
@@ -871,9 +880,12 @@ impl PaneOverlays {
         );
         self.loading.follow(input.tab);
         let loading = self.loading.sync(input.loading, now);
-        let control = self
-            .control
-            .sync(&input.control, input.loading.reduce_motion, now);
+        let control = self.control.sync(
+            &input.control,
+            input.front,
+            input.loading.reduce_motion,
+            now,
+        );
         status || loading || control
     }
 
@@ -1094,15 +1106,7 @@ impl PaneOverlays {
         if let Some(control) = self.control.shown.as_ref() {
             let appear = self.control.appear.map_or(0.0, |a| a.value(now));
             if appear > 0.0 {
-                out.push(control_pill(
-                    c,
-                    page,
-                    control,
-                    appear,
-                    self.control.interactive(),
-                    self.control.hide_button.width(now),
-                    self.control.reduce_motion,
-                ));
+                out.push(control_pill(c, page, control, appear, &self.control, now));
             }
         }
         out.extend(pane_marks_layer(c, page, tab, overlay, stage));
@@ -1782,10 +1786,11 @@ fn control_pill(
     page: Rect,
     control: &ProgramControl,
     appear: f32,
-    live: bool,
-    hide_width: f32,
-    reduce_motion: bool,
+    presence: &ControlPresence,
+    now: Instant,
 ) -> AnyElement {
+    let live = presence.interactive();
+    let hide_width = presence.hide_button.width(now);
     let (lead, name, rest) = control_line(control.caller.as_ref());
     let line = format!("{lead}{name}{rest}");
     let stop_button = {
@@ -1803,6 +1808,11 @@ fn control_pill(
     let row = div()
         .id("control-pill-row")
         .a11y(Role::Alert, line.clone())
+        .aria_live(if presence.announces {
+            Live::Polite
+        } else {
+            Live::Off
+        })
         .h(px(CONTROL_PILL_HEIGHT))
         .min_w_0()
         .max_w_full()
@@ -1826,7 +1836,7 @@ fn control_pill(
                 )
                 .child(hide_button(c, live, hide_width)),
         );
-    let slide = if reduce_motion {
+    let slide = if presence.reduce_motion {
         0.0
     } else {
         crate::window::overlay_stage::appear_travel(appear)
@@ -2274,6 +2284,7 @@ mod tests {
                     overlay: &PageOverlay::default(),
                     loading: load,
                     control: ProgramControl::default(),
+                    front: true,
                 },
                 at,
             )
@@ -2398,15 +2409,16 @@ mod tests {
                 " is controlling Ardia".to_owned()
             )
         );
-        pill.sync(&on, false, start);
+        pill.sync(&on, true, false, start);
         assert!(pill.live);
         assert_eq!(pill.shown.as_ref().map(|s| s.connected), Some(true));
         let off = ProgramControl::default();
-        pill.sync(&off, false, start + Duration::from_secs(1));
+        pill.sync(&off, true, false, start + Duration::from_secs(1));
         assert!(pill.live);
         assert_eq!(pill.shown.as_ref().map(|s| s.connected), Some(false));
         pill.sync(
             &off,
+            true,
             false,
             start + Duration::from_secs(1) + CONTROL_HOLD_TIMEOUT,
         );
@@ -2418,7 +2430,7 @@ mod tests {
                 .map(|c| c.name.as_str()),
             Some("Agent")
         );
-        pill.sync(&off, false, start + Duration::from_secs(5));
+        pill.sync(&off, true, false, start + Duration::from_secs(5));
         assert!(pill.shown.is_none());
         assert_eq!(control_line(None).0, "A program");
     }
@@ -2431,17 +2443,17 @@ mod tests {
             connected: true,
             ..ProgramControl::default()
         };
-        pill.sync(&on, false, start);
+        pill.sync(&on, true, false, start);
         assert!(pill.interactive());
         let hidden = ProgramControl {
             hidden: true,
             ..on.clone()
         };
-        pill.sync(&hidden, false, start + Duration::from_millis(10));
+        pill.sync(&hidden, true, false, start + Duration::from_millis(10));
         assert!(pill.live);
         assert!(!pill.interactive());
         assert_eq!(pill.appear.map(|a| a.target()), Some(0.0));
-        pill.sync(&on, false, start + Duration::from_secs(1));
+        pill.sync(&on, true, false, start + Duration::from_secs(1));
         assert!(pill.interactive());
         assert_eq!(pill.appear.map(|a| a.target()), Some(1.0));
     }
@@ -2455,11 +2467,13 @@ mod tests {
                 connected: true,
                 ..ProgramControl::default()
             },
+            true,
             false,
             start,
         );
         pill.sync(
             &ProgramControl::default(),
+            true,
             false,
             start + Duration::from_millis(100),
         );

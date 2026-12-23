@@ -1,10 +1,13 @@
-use gpui::accesskit::{Live, NodeId, Role};
+use ardia_state::Action;
+use gpui::accesskit::{Live, Node, NodeId, Role, TreeUpdate};
 use gpui::{TestAppContext, px, size};
 
 use super::a11y_scenes::{controlled, frames, raw_tree};
-use super::support::{Browser, SteppedClock};
+use super::support::{Browser, SteppedClock, second_window};
 use crate::mock::HostCall;
-use crate::window::page_overlays::{HandoffCard, PageOverlay};
+use crate::window::page_overlays::{HandoffCard, PageOverlay, ProgramControl};
+
+const CONTROLLED: &str = "A program is controlling Ardia";
 
 fn card(id: &str) -> PageOverlay {
     PageOverlay {
@@ -90,40 +93,45 @@ fn collapsed(id: &str) -> PageOverlay {
     overlay
 }
 
+fn line(tree: &TreeUpdate, id: NodeId) -> impl Iterator<Item = &Node> {
+    let nodes = &tree.nodes;
+    let node = nodes.iter().find(|(other, _)| *other == id);
+    std::iter::successors(node, move |(id, _)| {
+        nodes
+            .iter()
+            .find(|(_, parent)| parent.children().contains(id))
+    })
+    .map(|(_, data)| data)
+}
+
+fn announced(tree: &TreeUpdate) -> Vec<(Role, Option<&str>, Option<&str>, Live)> {
+    tree.nodes
+        .iter()
+        .filter_map(|(id, data)| {
+            let live = line(tree, *id).find_map(|data| data.live())?;
+            (live != Live::Off).then(|| (data.role(), data.label(), data.value(), live))
+        })
+        .collect()
+}
+
 fn assert_only_the_alert_is_announced(
     browser: &Browser,
     cx: &mut TestAppContext,
     label: &str,
+    live: Live,
     buttons: &[&str],
 ) {
     let tree = raw_tree(cx, browser.handle.into());
-    let nodes = &tree.nodes;
-    let line = move |id: NodeId| {
-        let node = nodes.iter().find(|(other, _)| *other == id);
-        std::iter::successors(node, move |(id, _)| {
-            nodes
-                .iter()
-                .find(|(_, parent)| parent.children().contains(id))
-        })
-        .map(|(_, data)| data)
-    };
-    let announced: Vec<_> = nodes
-        .iter()
-        .filter_map(|(id, data)| {
-            let live = line(*id).find_map(|data| data.live())?;
-            (live != Live::Off).then(|| (data.role(), data.label(), data.value(), live))
-        })
-        .collect();
     assert_eq!(
-        announced,
-        [(Role::Alert, Some(label), Some(label), Live::Assertive)]
+        announced(&tree),
+        [(Role::Alert, Some(label), Some(label), live)]
     );
     for button in buttons {
         assert!(
-            nodes.iter().any(|(id, data)| {
+            tree.nodes.iter().any(|(id, data)| {
                 data.role() == Role::Button
                     && data.label() == Some(*button)
-                    && line(*id).any(|data| data.role() == Role::Alert)
+                    && line(&tree, *id).any(|data| data.role() == Role::Alert)
             }),
             "{button} sits under {label}"
         );
@@ -131,7 +139,7 @@ fn assert_only_the_alert_is_announced(
 }
 
 #[gpui::test]
-fn page_alerts_are_announced_at_once_without_their_buttons(cx: &mut TestAppContext) {
+fn page_alerts_are_announced_without_their_buttons(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     for (overlay, label, buttons) in [
@@ -148,15 +156,52 @@ fn page_alerts_are_announced_at_once_without_their_buttons(cx: &mut TestAppConte
     ] {
         browser.host.set_page_overlay(browser.active(), overlay);
         frames(&browser, cx, 400);
-        assert_only_the_alert_is_announced(&browser, cx, label, buttons);
+        assert_only_the_alert_is_announced(&browser, cx, label, Live::Assertive, buttons);
     }
     let browser = controlled(cx);
     assert_only_the_alert_is_announced(
         &browser,
         cx,
-        "A program is controlling Ardia",
+        CONTROLLED,
+        Live::Polite,
         &["Stop", "Hide control pill"],
     );
+}
+
+#[gpui::test]
+fn only_the_window_in_front_when_the_control_pill_appears_announces_it(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let front = Browser::open(cx);
+    let behind = second_window(&front, cx);
+    let focus = |browser: &Browser, cx: &mut TestAppContext| {
+        let window = browser.window.clone();
+        browser.act(cx, Action::FocusWindow { window });
+        assert_eq!(browser.state().focus_order.first(), Some(&browser.window));
+    };
+    let assert_front_alone_announces = |cx: &mut TestAppContext| {
+        let buttons = ["Stop", "Hide control pill"];
+        assert_only_the_alert_is_announced(&front, cx, CONTROLLED, Live::Polite, &buttons);
+        let tree = raw_tree(cx, behind.handle.into());
+        assert!(announced(&tree).is_empty(), "{:?}", announced(&tree));
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, data)| data.label() == Some(CONTROLLED)),
+            "the window behind draws the pill too"
+        );
+    };
+    focus(&front, cx);
+    front.host.stage(|staged| {
+        staged.program_control = Some(ProgramControl {
+            connected: true,
+            ..Default::default()
+        })
+    });
+    frames(&front, cx, 400);
+    assert_front_alone_announces(cx);
+    focus(&behind, cx);
+    frames(&front, cx, 400);
+    assert_front_alone_announces(cx);
 }
 
 fn agent_row(tab: &ardia_state::TabId) -> &'static str {

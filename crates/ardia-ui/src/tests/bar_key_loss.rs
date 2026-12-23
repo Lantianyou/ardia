@@ -1,13 +1,9 @@
-use std::sync::Arc;
-
-use ardia_state::windows::WindowKind;
 use gpui::Focusable;
 use gpui::{TestAppContext, WindowHandle};
 
-use super::support::{Browser, OpenWindow, bar_open};
+use super::support::{Browser, OpenWindow, bar_open, second_window};
 use crate::omnibox::key_loss::BarKeyLoss;
 use crate::window::browser_window::BrowserWindowView;
-use crate::{OpenWindowTarget, UiHost, open_browser_window};
 
 fn held(cx: &mut TestAppContext) -> Vec<ardia_state::WindowId> {
     cx.update(|cx| cx.try_global::<BarKeyLoss>().map(BarKeyLoss::held))
@@ -18,30 +14,6 @@ fn field_focused(handle: WindowHandle<BrowserWindowView>, cx: &mut TestAppContex
     handle.with_view(cx, |view, window, cx| {
         view.panel.input.focus_handle(cx).is_focused(window)
     })
-}
-
-fn second_window(browser: &Browser, cx: &mut TestAppContext) -> WindowHandle<BrowserWindowView> {
-    let id = browser
-        .host
-        .open_window(WindowKind::Main, Some("https://two.example/"))
-        .expect("a second window");
-    let shared: Arc<dyn UiHost> = browser.host.clone();
-    let handle = cx
-        .update(|cx| {
-            open_browser_window(
-                shared,
-                OpenWindowTarget {
-                    window_id: id,
-                    ..OpenWindowTarget::default()
-                },
-                cx,
-            )
-        })
-        .expect("opens")
-        .downcast::<BrowserWindowView>()
-        .expect("a browser window");
-    cx.run_until_parked();
-    handle
 }
 
 #[gpui::test]
@@ -78,7 +50,9 @@ fn coming_back_through_another_ardia_window_closes_the_held_bar(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(held(cx), vec![browser.window.clone()]);
     let other = second_window(&browser, cx);
-    other.with_view(cx, |_, window, _| window.activate_window());
+    other
+        .handle
+        .with_view(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
     assert!(
         !bar_open(&browser, cx),

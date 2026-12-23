@@ -768,6 +768,34 @@ impl Browser {
     }
 }
 
+pub fn second_window(browser: &Browser, cx: &mut TestAppContext) -> Browser {
+    let window = browser
+        .host
+        .open_window(WindowKind::Main, Some("https://two.example/"))
+        .expect("a second window");
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_browser_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: window.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("opens")
+        .downcast::<BrowserWindowView>()
+        .expect("a browser window");
+    cx.run_until_parked();
+    Browser {
+        host: browser.host.clone(),
+        window,
+        handle,
+    }
+}
+
 pub fn outlast_page_focus_wait(cx: &mut TestAppContext) {
     cx.executor().advance_clock(
         crate::window::browser_window::PAGE_FOCUS_RESTORE_WINDOW
