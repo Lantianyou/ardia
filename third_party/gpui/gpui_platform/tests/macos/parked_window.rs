@@ -2,10 +2,31 @@ use super::*;
 use gpui::frame_stall::{Decision, FrameStall, threshold};
 use std::time::{Duration, Instant};
 
-const STEPS: u32 = 4;
+const STEPS: u32 = 3;
+const STARTS: [&[Step]; 2] = [&[], &[Step::Hide, Step::Tell]];
+const MISSED: [&[Step]; 4] = [
+    &[Step::Hide, Step::Tell, Step::Click, Step::Show],
+    &[Step::Hide, Step::Tell, Step::Click, Step::Tell, Step::Show],
+    &[
+        Step::Hide,
+        Step::Tell,
+        Step::Click,
+        Step::Show,
+        Step::Click,
+        Step::Tell,
+    ],
+    &[
+        Step::Hide,
+        Step::Tell,
+        Step::Click,
+        Step::ChangeScreen,
+        Step::Show,
+    ],
+];
 const BETWEEN_CLICKS: Duration = Duration::from_millis(300);
 const CLICKS_TO_RECOVER: usize = 12;
 const TIME_TO_DRAW: Duration = Duration::from_millis(150);
+const APART: f64 = 0.03;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -46,6 +67,7 @@ struct World {
     waker: Rc<dyn Fn()>,
     stall: FrameStall,
     now: Instant,
+    apart: f64,
 }
 
 fn notify(host: &AnyObject, name: &CStr) {
@@ -57,9 +79,9 @@ fn notify(host: &AnyObject, name: &CStr) {
 }
 
 impl World {
-    fn open(platform: &Rc<dyn Platform>) -> Self {
+    fn open(platform: &Rc<dyn Platform>, id: u64, apart: f64) -> Self {
         let host = display_link_host();
-        let (window, _) = open_hosted(platform, 151, &host, None);
+        let (window, _) = open_hosted(platform, id, &host, None);
         let window: Rc<dyn PlatformWindow> = window.into();
         let drawing = Rc::new(Drawing::default());
         let mut scene = Scene::default();
@@ -76,6 +98,9 @@ impl World {
                 let Some(window) = window.upgrade().filter(|_| due) else {
                     return;
                 };
+                if HOST_VISIBLE.get() {
+                    let _ = gpui_macos::wait_for_drawable(&*window);
+                }
                 let presented = window.draw(&scene);
                 drawing.owes_present.set(!presented);
                 drawing
@@ -99,10 +124,12 @@ impl World {
             waker,
             stall: FrameStall::default(),
             now: Instant::now(),
+            apart,
         }
     }
 
     fn change(&self) {
+        run_main_queue(self.apart);
         if !self.drawing.dirty.replace(true) {
             (self.waker)();
         }
@@ -210,20 +237,19 @@ impl World {
     }
 }
 
-fn paths() -> Vec<Vec<Step>> {
-    let mut paths = vec![Vec::new()];
+fn paths(start: &[Step]) -> Vec<Vec<Step>> {
+    let mut paths = vec![start.to_vec()];
     let mut from = 0;
     for _ in 0..STEPS {
         let until = paths.len();
         for index in from..until {
             for step in ALL {
-                let mut path: Vec<Step> = paths[index].clone();
-                let visible = path
+                let mut path = paths[index].clone();
+                let last = path
                     .iter()
-                    .rev()
-                    .find(|step| matches!(step, Step::Hide | Step::Show))
-                    != Some(&Step::Hide);
-                if step == Step::Hide && !visible || step == Step::Show && visible {
+                    .rfind(|step| matches!(step, Step::Hide | Step::Show));
+                let visible = last != Some(&Step::Hide);
+                if (step == Step::Hide && !visible) || (step == Step::Show && visible) {
                     continue;
                 }
                 path.push(step);
@@ -235,13 +261,12 @@ fn paths() -> Vec<Vec<Step>> {
     paths
 }
 
-pub(super) fn run() {
+fn walk(id: u64, apart: f64, paths: &[Vec<Step>]) -> usize {
     let platform = MacPlatform::new_attached();
-    let mut world = World::open(&platform);
-    let paths = paths();
+    let mut world = World::open(&platform, id, apart);
     let mut problems = std::collections::BTreeMap::<&str, Vec<&Vec<Step>>>::new();
     let mut hidden = 0;
-    for path in &paths {
+    for path in paths {
         world.start_over();
         for step in path {
             world.take(*step);
@@ -256,7 +281,6 @@ pub(super) fn run() {
             problems.entry(problem).or_default().push(path);
         }
     }
-    assert!(hidden > 0 && hidden < paths.len());
     let summary: Vec<String> = problems
         .iter()
         .map(|(problem, orders)| {
@@ -273,11 +297,31 @@ pub(super) fn run() {
         "{summary:#?}\n{}",
         world.window.debug_state()
     );
+    set_host_visible(&world.host, false);
+    drop(world);
+    drain_window_teardown(platform.as_ref());
+    hidden
+}
+
+pub(super) fn every_order() {
+    let paths: Vec<_> = STARTS.into_iter().flat_map(paths).collect();
+    let hidden = walk(151, 0., &paths);
+    assert!(hidden > 0 && hidden < paths.len());
     println!(
         "attached_macos: a parked window recovers, {} orders, {hidden} of them end hidden",
         paths.len()
     );
-    set_host_visible(&world.host, false);
-    drop(world);
-    drain_window_teardown(platform.as_ref());
+}
+
+pub(super) fn run() {
+    let walked = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--parked-window")
+        .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
+        .env_remove("ARDIA_FRAME_TAP")
+        .status()
+        .expect("the walk runs");
+    assert!(walked.success());
+    let hidden = walk(152, APART, &MISSED.map(<[Step]>::to_vec));
+    assert_eq!(hidden, 0);
+    println!("attached_macos: a parked window recovers without its display link");
 }

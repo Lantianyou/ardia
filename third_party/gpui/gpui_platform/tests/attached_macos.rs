@@ -120,6 +120,10 @@ mod macos {
             return;
         }
         if std::env::args().any(|arg| arg == "--parked-window") {
+            parked_window::every_order();
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--parked-windows") {
             parked_window::run();
             return;
         }
