@@ -18,7 +18,7 @@ impl BrowserState {
         })
     }
 
-    pub(crate) fn note_deletion(&mut self, mut new: ProfileDataToDelete) {
+    pub(crate) fn note_deletion(&mut self, mut new: ProfileDataToDelete, even_without_data: bool) {
         let notes = &mut Arc::make_mut(&mut self.persisted).data_to_delete;
         if let Some(at) = notes.iter().position(|old| old.is_same_deletion(&new)) {
             let mut old = notes.remove(at);
@@ -26,7 +26,7 @@ impl BrowserState {
             new.containers.append(&mut old.containers);
             new.extra = old.extra;
         }
-        if new.whole_folder || !new.containers.is_empty() || !new.extra.is_empty() {
+        if even_without_data || !new.deletes_nothing() || !new.extra.is_empty() {
             notes.push(new);
         }
     }
@@ -35,7 +35,7 @@ impl BrowserState {
 impl Tx<'_> {
     pub(super) fn note_data_to_delete(&mut self, id: &ProfileId) {
         if let Some(new) = self.s.data_to_delete_with(id) {
-            self.s.note_deletion(new);
+            self.s.note_deletion(new, false);
         }
     }
 
@@ -59,6 +59,9 @@ impl Tx<'_> {
 
 impl BrowserStore {
     pub fn profile_data_deleted(&self, finished: &ProfileDataToDelete) -> Result<(), ActionError> {
+        if self.keeps_finished_deletions() {
+            return Ok(());
+        }
         self.dispatch_batch_with(|tx| {
             tx.data_deleted(finished);
             Ok(())
