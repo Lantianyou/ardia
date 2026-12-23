@@ -6485,6 +6485,12 @@ test("a message in a sheet is announced to screen readers, never only drawn", ()
   assert.deepEqual(drawn, [], "use sheet_message");
 });
 
+test("an alert or status takes its role from a11y, which announces it", () => {
+  const silent = rust(ui).filter((path) => !path.endsWith("primitives/a11y.rs"))
+    .filter((path) => /\.role\(\s*(?:\w+::)*(?:Alert|Status)\s*,?\s*\)/.test(production(read(path))));
+  assert.deepEqual(silent, [], "use a11y or a11y_raw");
+});
+
 test("the app renames the very file in which Windows' launch guard counts starts, and the guard reads a missing one as 0", () => {
   const guard = read("scripts/windows/engine/src/ardia/win/launch_guard.cc");
   const app = read("crates/ardia-state/src/launch_rescue/sign_out.rs");

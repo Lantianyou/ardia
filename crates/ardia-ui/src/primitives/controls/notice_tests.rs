@@ -6,7 +6,7 @@ use gpui::{
 
 use super::{Notice, NoticeTone, notice_look};
 use crate::look::Palette;
-use crate::primitives::a11y::Role;
+use crate::primitives::a11y::{Live, Role};
 use crate::primitives::icons::Icon;
 
 fn rgba(color: gpui::Hsla) -> RgbaColor {
@@ -137,13 +137,16 @@ fn notices_announce_their_message_with_their_tone_role(cx: &mut TestAppContext) 
     let tree = visual
         .update(|window, _| window.a11y_tree_for_tests())
         .expect("an accessibility tree");
-    let role = |label: &str| {
-        tree.nodes
+    for (label, role, live) in [
+        ("Nothing to import yet", Role::Status, Live::Polite),
+        ("Save your kit", Role::Status, Live::Polite),
+        ("Sync failed", Role::Alert, Live::Assertive),
+    ] {
+        let node = tree
+            .nodes
             .iter()
             .find(|(_, data)| data.label() == Some(label))
-            .map(|(_, data)| data.role())
-    };
-    assert_eq!(role("Nothing to import yet"), Some(Role::Status));
-    assert_eq!(role("Save your kit"), Some(Role::Status));
-    assert_eq!(role("Sync failed"), Some(Role::Alert));
+            .map(|(_, data)| (data.role(), data.value(), data.live()));
+        assert_eq!(node, Some((role, Some(label), Some(live))));
+    }
 }

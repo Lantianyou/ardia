@@ -5,7 +5,7 @@ use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, NewTab, TabId};
-use gpui::accesskit::{Action as A11yAction, Role};
+use gpui::accesskit::{Action as A11yAction, Role, TreeUpdate};
 use gpui::{
     AnyWindowHandle, SharedString, TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
@@ -26,6 +26,18 @@ pub struct Node {
 }
 
 pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
+    raw_tree(cx, window)
+        .nodes
+        .iter()
+        .map(|(_, data)| Node {
+            role: data.role(),
+            label: data.label().unwrap_or_default().to_owned(),
+            presses: data.supports_action(A11yAction::Click),
+        })
+        .collect()
+}
+
+pub fn raw_tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> TreeUpdate {
     window.with_view(cx, |_, window, _| window.activate_a11y_for_tests());
     cx.run_until_parked();
     window.with_view(cx, |_, window, cx| {
@@ -36,14 +48,6 @@ pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
     window
         .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
         .expect("an accessibility tree once assistive technology is active")
-        .nodes
-        .iter()
-        .map(|(_, data)| Node {
-            role: data.role(),
-            label: data.label().unwrap_or_default().to_owned(),
-            presses: data.supports_action(A11yAction::Click),
-        })
-        .collect()
 }
 
 pub fn titled(browser: &Browser, cx: &mut TestAppContext, url: &str, title: &str) -> TabId {
@@ -567,6 +571,11 @@ pub fn ntp_extras(cx: &mut TestAppContext, notes_open: bool) -> Vec<Node> {
 
 pub fn control_pill(cx: &mut TestAppContext) -> Vec<Node> {
     let _clock = SteppedClock::start();
+    let browser = controlled(cx);
+    tree(cx, browser.handle.into())
+}
+
+pub fn controlled(cx: &mut TestAppContext) -> Browser {
     let browser = Browser::open_with(cx, |host| {
         host.stage(|staged| {
             staged.program_control = Some(crate::window::page_overlays::ProgramControl {
@@ -577,7 +586,7 @@ pub fn control_pill(cx: &mut TestAppContext) -> Vec<Node> {
         })
     });
     frames(&browser, cx, 400);
-    tree(cx, browser.handle.into())
+    browser
 }
 
 pub fn new_tab_notice(cx: &mut TestAppContext) -> Vec<Node> {

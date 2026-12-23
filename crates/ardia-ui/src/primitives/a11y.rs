@@ -1,6 +1,6 @@
 use gpui::{SharedString, StatefulInteractiveElement};
 
-pub use gpui::accesskit::{Role, Toggled};
+pub use gpui::accesskit::{Live, Role, Toggled};
 
 pub trait Accessible: StatefulInteractiveElement {
     fn a11y(self, role: Role, label: impl Into<SharedString>) -> Self {
@@ -10,15 +10,18 @@ pub trait Accessible: StatefulInteractiveElement {
     fn a11y_raw(self, role: Role, label: impl Into<SharedString>) -> Self {
         let label = label.into();
         let element = if pressable(role) {
-            self.role(role).aria_pressable()
+            self.role(role).aria_pressable().aria_live(Live::Off)
         } else {
             self.role(role)
         };
         if label.is_empty() {
-            element
-        } else {
-            element.aria_label(label)
+            return element;
         }
+        match announced(role) {
+            Some(live) => element.aria_value(label.clone()).aria_live(live),
+            None => element,
+        }
+        .aria_label(label)
     }
 
     fn a11y_button(self, label: impl Into<SharedString>) -> Self {
@@ -28,7 +31,7 @@ pub trait Accessible: StatefulInteractiveElement {
     fn a11y_maybe(self, role: Role, label: Option<SharedString>) -> Self {
         match label {
             Some(label) => self.a11y(role, label),
-            None => self.role(role),
+            None => self.a11y_raw(role, ""),
         }
         .aria_pressable()
     }
@@ -39,6 +42,14 @@ pub trait Accessible: StatefulInteractiveElement {
 }
 
 impl<E: StatefulInteractiveElement> Accessible for E {}
+
+fn announced(role: Role) -> Option<Live> {
+    match role {
+        Role::Alert => Some(Live::Assertive),
+        Role::Status => Some(Live::Polite),
+        _ => None,
+    }
+}
 
 pub fn pressable(role: Role) -> bool {
     matches!(
