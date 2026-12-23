@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync } from "n
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "../lib/scratch-git.mjs";
 import { testFolder } from "../lib/test-folder.mjs";
 
 const lib = join(dirname(fileURLToPath(import.meta.url)), "engine-checks.sh");

@@ -33,9 +33,7 @@
   "mkdir-lock": {
     "scripts/agent/locked": 1
   },
-  "mktemp-cd": {
-    ".agents/skills/release/scripts/signed-carryover.sh": 1
-  },
+  "mktemp-cd": {},
   "test-folder": {
     "scripts/release/artifact-entry-fetch.test.mjs": 6,
     "scripts/release/clean-checkout.test.mjs": 2,
