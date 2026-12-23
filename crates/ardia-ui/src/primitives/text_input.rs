@@ -7219,6 +7219,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_first_letter_is_painted_where_the_input_method_was_told(cx: &mut TestAppContext) {
+        for multiline in [false, true] {
+            let (input, cx) = field(cx, multiline);
+            let told = caret_asked_while_marking(&input, cx, "n", 0..0)
+                .expect("a caret before the letter is painted");
+            cx.run_until_parked();
+            let painted =
+                composition_caret(&input, cx, 0..0).expect("a caret after the letter is painted");
+            assert_eq!(painted.origin, told.origin);
+        }
+    }
+
+    #[gpui::test]
     fn a_painted_single_line_field_puts_the_caret_after_the_text_before_it(
         cx: &mut TestAppContext,
     ) {
