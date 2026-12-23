@@ -1629,8 +1629,13 @@ extern "C-unwind" fn on_keyboard_layout_change(this: &AnyObject, _: Sel, _: *mut
 }
 
 extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+    crate::screen_rates::ask_again(this);
+    report_displays_changed(this);
+}
+
+pub(crate) fn report_displays_changed(delegate: &AnyObject) {
     crate::window::bump_display_generation();
-    defer_platform_callback(this, |state| &mut state.on_displays_changed);
+    defer_platform_callback(delegate, |state| &mut state.on_displays_changed);
 }
 
 // Deferred to the main queue like the wake and thermal notifications. The

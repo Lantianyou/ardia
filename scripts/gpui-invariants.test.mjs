@@ -792,6 +792,18 @@ test("macOS display notifications cannot interrupt a pending Metal frame", () =>
   assert.doesNotMatch(commit, /has_follow_up/, "a missed link deadline must reach the direct presenter");
 });
 
+test("macOS screen rates are read in one place, whose worker never asks for the display mode, since macOS can answer late after a wake (#14361)", () => {
+  const dir = "third_party/gpui/gpui_macos/src";
+  const rates = `${dir}/screen_rates.rs`;
+  const asks = /\b(?:minimumRefreshInterval|maximumFramesPerSecond)\b/;
+  const readers = files(dir, (path) => path.endsWith(".rs")).filter((path) => asks.test(production(read(path))));
+  assert.deepEqual(readers, [rates]);
+  const fns = rustFns(production(read(rates)));
+  const body = (name) => fns.find((fn) => fn.name === name).body;
+  assert.match(body("rate_of").replace(/^[^{]*\{/, "").trim(), /^if let Some\(rate\) = RATES\.with_borrow\(\|rates\| rates\.known\(id\)\) \{\s*return rate;/);
+  for (const name of ["ask_again", "ask"]) assert.doesNotMatch(body(name), /display_mode|rate_of/);
+});
+
 test("drag pointer input and drag cancels wake a frame the platform still owes", () => {
   const dispatch = rustFns(production(read("third_party/gpui/gpui/src/window.rs"))).find((fn) => fn.name === "dispatch_mouse_event").body;
   assert.match(dispatch, /let drag_frame_owed = cx\.active_drag\.is_some\(\)\s*&& \(event\.is::<MouseMoveEvent>\(\) \|\| event\.is::<MouseUpEvent>\(\)\)\s*&& self\.invalidator\.is_dirty\(\);/);

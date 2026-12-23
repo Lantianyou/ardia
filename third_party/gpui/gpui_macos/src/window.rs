@@ -928,12 +928,9 @@ impl MacWindowState {
         {
             return interval;
         }
-        let screen: *mut AnyObject = unsafe { msg_send![self.native_window, screen] };
-        let interval = if screen.is_null() {
-            0.0
-        } else {
-            unsafe { msg_send![screen, minimumRefreshInterval] }
-        };
+        let interval = self.display_id().map_or(0.0, |id| {
+            crate::screen_rates::rate_of(id).shortest_interval
+        });
         self.cached_refresh_interval
             .set(Some((generation, interval)));
         interval
@@ -7244,7 +7241,7 @@ fn paces_with_metal_frames(metal_available: bool, films_while_hidden: bool) -> b
     metal_available && !films_while_hidden
 }
 
-fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
+pub(crate) fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
     if screen.is_null() {
         return None;
     }

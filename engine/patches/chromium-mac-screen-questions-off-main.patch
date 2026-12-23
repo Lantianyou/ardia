@@ -1,0 +1,270 @@
+Mac only. When a screen, the Dock or the menu bar changes, Chromium asks the window server about every screen on the
+main thread and waits with no limit: for the free area, the refresh rate, the name, grayscale, the rotation and whether
+the screen is built in. If macOS answers late, for example after waking up, the whole browser stands still.
+
+A screen Chromium already knows (same number, frame, scale and device description) now keeps its last answers, and one
+worker asks again. Frame, scale and color space never wait for the window server and are still read directly. A new or
+changed screen is asked directly once, as before, and so is every screen at startup. Notices during a question lead to
+one more question after it. Observers hear about an answer only if it differs, and an answer never starts a question.
+The last 16 screens are remembered while they are away, because a monitor often leaves and returns when the Mac wakes.
+
+--- a/ui/display/mac/screen_mac.mm
++++ b/ui/display/mac/screen_mac.mm
+@@ -10,8 +10,12 @@
+ #include <QuartzCore/CVDisplayLink.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <map>
+ #include <memory>
++#include <string>
++#include <utility>
++#include <vector>
+ 
+ #include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
+@@ -19,11 +23,15 @@
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
+ #include "base/i18n/rtl.h"
++#include "base/location.h"
+ #include "base/logging.h"
+ #include "base/mac/mac_util.h"
++#include "base/no_destructor.h"
+ #include "base/notimplemented.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "base/task/thread_pool.h"
+ #include "base/timer/timer.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+@@ -81,6 +89,149 @@
+   return displays;
+ }
+ 
++struct ScreenAnswers {
++  NSRect visible_frame;
++  float refresh_rate;
++  bool monochrome;
++  double rotation;
++  bool built_in;
++  std::string name;
++};
++
++bool SameAnswers(const ScreenAnswers& a, const ScreenAnswers& b) {
++  return NSEqualRects(a.visible_frame, b.visible_frame) &&
++         a.refresh_rate == b.refresh_rate && a.monochrome == b.monochrome &&
++         a.rotation == b.rotation && a.built_in == b.built_in &&
++         a.name == b.name;
++}
++
++struct ScreenFacts {
++  CGDirectDisplayID id;
++  NSRect frame;
++  CGFloat scale;
++  NSDictionary* __strong description;
++};
++
++bool SameFacts(const ScreenFacts& a, const ScreenFacts& b) {
++  return a.id == b.id && NSEqualRects(a.frame, b.frame) && a.scale == b.scale &&
++         [a.description isEqual:b.description];
++}
++
++ScreenFacts FactsOf(NSScreen* screen) {
++  NSDictionary* description = screen.deviceDescription;
++  return {[description[@"NSScreenNumber"] unsignedIntValue], screen.frame,
++          screen.backingScaleFactor, description};
++}
++
++ScreenAnswers AskWindowServer(NSScreen* screen, CGDirectDisplayID id) {
++  const NSTimeInterval interval = screen.minimumRefreshInterval;
++  return {screen.visibleFrame,
++          interval > 0 ? static_cast<float>(1.0 / interval)
++                       : static_cast<float>(screen.maximumFramesPerSecond),
++          static_cast<bool>(CGDisplayUsesForceToGray()),
++          CGDisplayRotation(id),
++          CGDisplayIsBuiltin(id) == YES,
++          base::SysNSStringToUTF8(screen.localizedName)};
++}
++
++struct ScreenQuestion {
++  NSScreen* __strong screen;
++  ScreenFacts facts;
++};
++
++std::vector<ScreenQuestion> QuestionsForCurrentScreens() {
++  std::vector<ScreenQuestion> questions;
++  for (NSScreen* screen in NSScreen.screens) {
++    questions.push_back({screen, FactsOf(screen)});
++  }
++  return questions;
++}
++
++class KnownScreens {
++ public:
++  static KnownScreens& Get() {
++    static base::NoDestructor<KnownScreens> known_screens;
++    return *known_screens;
++  }
++
++  void set_on_difference(base::RepeatingClosure on_difference) {
++    on_difference_ = std::move(on_difference);
++  }
++
++  ScreenAnswers AnswersFor(NSScreen* screen) {
++    ScreenFacts facts = FactsOf(screen);
++    auto known = std::ranges::find(
++        known_, facts.id, [](const Known& each) { return each.facts.id; });
++    if (known != known_.end()) {
++      if (SameFacts(known->facts, facts)) {
++        return known->answers;
++      }
++      known_.erase(known);
++    }
++    if (known_.size() == kMostKnown) {
++      known_.erase(known_.begin());
++    }
++    known_.push_back({facts, AskWindowServer(screen, facts.id)});
++    return known_.back().answers;
++  }
++
++  void AskAgain() {
++    if (asking_) {
++      ask_after_this_ = true;
++      return;
++    }
++    asking_ = true;
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++        base::BindOnce(&KnownScreens::AskAll, QuestionsForCurrentScreens()),
++        base::BindOnce(&KnownScreens::OnAnswers, base::Unretained(this)));
++  }
++
++ private:
++  struct Known {
++    ScreenFacts facts;
++    ScreenAnswers answers;
++  };
++  static constexpr size_t kMostKnown = 16;
++
++  static std::vector<Known> AskAll(std::vector<ScreenQuestion> questions) {
++    std::vector<Known> answered;
++    for (const ScreenQuestion& question : questions) {
++      answered.push_back(
++          {question.facts,
++           AskWindowServer(question.screen, question.facts.id)});
++    }
++    return answered;
++  }
++
++  void OnAnswers(std::vector<Known> answered) {
++    bool differs = false;
++    for (const Known& answer : answered) {
++      for (Known& known : known_) {
++        if (SameFacts(known.facts, answer.facts) &&
++            !SameAnswers(known.answers, answer.answers)) {
++          known.answers = answer.answers;
++          differs = true;
++        }
++      }
++    }
++    asking_ = false;
++    if (std::exchange(ask_after_this_, false)) {
++      AskAgain();
++    }
++    if (differs && on_difference_) {
++      on_difference_.Run();
++    }
++  }
++
++  std::vector<Known> known_;
++  bool asking_ = false;
++  bool ask_after_this_ = false;
++  base::RepeatingClosure on_difference_;
++};
++
+ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
+   TRACE_EVENT0("ui", "BuildDisplayForScreen");
+   NSRect frame = screen.frame;
+@@ -88,8 +239,10 @@
+   CGDirectDisplayID display_id =
+       [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+ 
++  const ScreenAnswers answers = KnownScreens::Get().AnswersFor(screen);
++
+   Display display(display_id, gfx::Rect(frame));
+-  NSRect visible_frame = screen.visibleFrame;
++  NSRect visible_frame = answers.visible_frame;
+   NSScreen* primary = NSScreen.screens.firstObject;
+ 
+   // Convert work area's coordinate systems.
+@@ -122,7 +275,7 @@
+     // Disable HDR on Intel laptop screens because performance is unacceptably
+     // bad.
+     // https://crbug.com/1402882
+-    if (CGDisplayIsBuiltin(display_id) && max_potential_edr_value <= 2.f) {
++    if (answers.built_in && max_potential_edr_value <= 2.f) {
+       enable_hdr = false;
+     }
+ #endif
+@@ -181,27 +334,24 @@
+     display.set_color_depth(Display::kDefaultBitsPerPixel);
+     display.set_depth_per_component(Display::kDefaultBitsPerComponent);
+   }
+-  display.set_is_monochrome(CGDisplayUsesForceToGray());
++  display.set_is_monochrome(answers.monochrome);
+ 
+   // Query the display's refresh rate. To get a float number such as 59.95Hz,
+   // use 1.0/screen.minimumRefreshInterval instead of
+   // screen.maximumFramesPerSecond, which is an integer.
+-  float refresh_rate = (screen.minimumRefreshInterval > 0)
+-                           ? (1.0 / screen.minimumRefreshInterval)
+-                           : screen.maximumFramesPerSecond;
+-  display.set_display_frequency(refresh_rate);
++  display.set_display_frequency(answers.refresh_rate);
+ 
+   // CGDisplayRotation returns a double. Display::SetRotationAsDegree will
+   // handle the unexpected situations were the angle is not a multiple of 90.
+-  display.SetRotationAsDegree(static_cast<int>(CGDisplayRotation(display_id)));
++  display.SetRotationAsDegree(static_cast<int>(answers.rotation));
+ 
+   // TODO(crbug.com/40129700): Support multiple internal displays.
+   // CGDisplayIsBuiltin may return -1 on [dis]connect; see crbug.com/1457025.
+-  if (CGDisplayIsBuiltin(display_id) == YES) {
++  if (answers.built_in) {
+     SetInternalDisplayIds({display_id});
+   }
+ 
+-  display.set_label(base::SysNSStringToUTF8(screen.localizedName));
++  display.set_label(answers.name);
+ 
+   return DisplayMac{display, screen};
+ }
+@@ -276,12 +426,16 @@
+  public:
+   ScreenMac() {
+     UpdateDisplays();
++    KnownScreens::Get().set_on_difference(
++        base::BindRepeating(&ScreenMac::OnNSScreensMayHaveChanged,
++                            weak_factory_.GetWeakPtr()));
+ 
+     CGDisplayRegisterReconfigurationCallback(
+         ScreenMac::DisplayReconfigurationCallBack, this);
+ 
+     auto update_block = ^(NSNotification* notification) {
+       OnNSScreensMayHaveChanged();
++      KnownScreens::Get().AskAgain();
+     };
+ 
+     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+@@ -449,6 +603,7 @@
+                                              void* userInfo) {
+     ScreenMac* screen_mac = static_cast<ScreenMac*>(userInfo);
+     screen_mac->OnNSScreensMayHaveChanged();
++    KnownScreens::Get().AskAgain();
+   }
+ 
+  private:

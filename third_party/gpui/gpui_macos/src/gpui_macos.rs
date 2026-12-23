@@ -28,6 +28,7 @@ pub mod metal_renderer {
 }
 
 mod platform;
+mod screen_rates;
 mod window;
 mod window_appearance;
 
