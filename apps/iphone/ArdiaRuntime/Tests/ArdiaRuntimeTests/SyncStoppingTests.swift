@@ -45,7 +45,7 @@ struct SyncStoppingTests {
     await coordinator.start()
     #expect(coordinator.health == .offline)
     #expect(coordinator.session == nil)
-    #expect(store.load() == relay)
+    #expect(try store.load() == relay)
     let failed = LiveSettings.status(.offline, pending: 0, isRelay: true, hasSession: false)
     #expect(failed != LiveSettings.status(.offline, pending: 0, isRelay: true))
     relay.deviceName = "Renamed iPhone"
@@ -76,7 +76,7 @@ struct SyncStoppingTests {
     await first.start()
     #expect(await first.stop() == false)
     #expect(!first.isHeldByLegacyInbox)
-    let stopped = try #require(store.load())
+    let stopped = try #require(try store.load())
     #expect(stopped.deviceId == relay.deviceId)
     #expect(stopped.relayStop == .pending)
     let restarted = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
@@ -87,7 +87,7 @@ struct SyncStoppingTests {
     #expect(restarted.session == nil)
     #expect(!restarted.isHeldByLegacyInbox)
     #expect(try Data(contentsOf: inbox) == incomplete)
-    #expect(store.load() == stopped)
+    #expect(try store.load() == stopped)
     #expect(try local.read(file: .state) == history)
     #expect(try local.read(file: .journal) == history)
     #expect(SyncStopping.load(directory: sync)?.pending == folder)
@@ -107,21 +107,21 @@ struct SyncStoppingTests {
       await SyncRelay.stop(
         current, store: store, files: files, saved: { saved in #expect(saved.relayStop == .cleanup) },
         leave: { Issue.record("Local reset cannot open damaged credentials"); return false },
-        deleteKeys: { store.load()?.relayStop == .cleanup }, forgetLocally: true)
+        deleteKeys: { (try? store.load())?.relayStop == .cleanup }, forgetLocally: true)
     }
     #expect(await reset(relay) == false)
     let pending = await SyncRelay.stop(
       relay, store: store, files: files, saved: { _ in }, leave: { throw KeychainProblem.missing },
       deleteKeys: { Issue.record("Automatic stop cannot discard changes"); return false })
     #expect(!pending)
-    relay = try #require(store.load())
+    relay = try #require(try store.load())
     #expect(relay.relayStop == .pending)
     var stale = relay
     stale.deviceId = "previous"
     #expect(await reset(stale) == false)
     #expect(try files.read(file: .state) == damaged)
     #expect(await reset(relay))
-    #expect(store.load() == nil)
+    #expect(try store.load() == nil)
     #expect(try files.read(file: .state) == nil)
     #expect(SyncStopping.load(directory: sync)?.pending == folder)
   }
@@ -138,17 +138,17 @@ struct SyncStoppingTests {
     var deletions = 0
     for attempt in 1...4 {
       let restarted = SyncPairingStore(directory: sync)
-      let current = try #require(restarted.load())
+      let current = try #require(try restarted.load())
       let finished = await SyncRelay.stop(
-        current, store: restarted, files: files, saved: { saved in #expect(store.load() == saved) },
+        current, store: restarted, files: files, saved: { saved in #expect((try? store.load()) == saved) },
         leave: {
-          #expect(store.load()?.relayStop == .pending)
+          #expect((try? store.load())?.relayStop == .pending)
           leaves += 1
           if attempt == 2 { throw KeychainProblem.unavailable }
           return attempt >= 3
         },
         deleteKeys: {
-          #expect(store.load()?.relayStop == .cleanup)
+          #expect((try? store.load())?.relayStop == .cleanup)
           deletions += 1
           return attempt == 4
         })
@@ -158,7 +158,7 @@ struct SyncStoppingTests {
       #expect(leaves == min(attempt, 3))
       #expect(deletions == max(0, attempt - 2))
     }
-    #expect(store.load() == nil)
+    #expect(try store.load() == nil)
   }
 
   @Test("A second stop keeps the first device as a ghost")

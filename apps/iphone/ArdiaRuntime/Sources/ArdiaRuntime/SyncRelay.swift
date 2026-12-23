@@ -15,7 +15,7 @@ nonisolated enum SyncRelay {
     leave: () async throws -> Bool, deleteKeys: () -> Bool, forgetLocally: Bool = false
   ) async -> Bool {
     guard pairing.relayOrigin == origin else { return false }
-    if forgetLocally && (pairing.relayStop != .pending || store.load() != pairing) { return false }
+    if forgetLocally && (pairing.relayStop != .pending || (try? store.load()) != pairing) { return false }
     var current = pairing
     do {
       if current.relayStop == nil {

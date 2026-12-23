@@ -42,7 +42,7 @@ use crate::popovers::context_menu::{context_menu_cached, forget_cached_menu};
 use crate::popovers::downloads::downloads;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
-use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
+use crate::primitives::text_input::{Edit, InputEvent, InputStyle, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
 use crate::sidebar::model::{Sections, clearable, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
@@ -2366,7 +2366,7 @@ impl BrowserWindowView {
             self.panel.refresh(
                 &state,
                 &self.window_id,
-                false,
+                Edit::default(),
                 ardia_state::store::now_ms(),
                 cx,
             );
@@ -3798,7 +3798,7 @@ impl BrowserWindowView {
         if window.is_window_active()
             && !self.panel.is_open()
             && self.natives.holds_focus(window, cx)
-            && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
+            && let Some(tab) = self.page_focus_target().map(|tab| tab.id.clone())
         {
             self.focus_engine_page(tab, FocusRestore::None, window, cx);
         }

@@ -43,6 +43,7 @@ public final class SyncCoordinator {
   @ObservationIgnored let defaultDeviceName: String
   @ObservationIgnored var session: SyncClient?
   @ObservationIgnored private var folder: CoordinatedSyncFolder?
+  @ObservationIgnored private var pairingUnread = false
   @ObservationIgnored private var pendingEntropy: Data?
   @ObservationIgnored private var cycleTask: Task<Void, Never>?
   @ObservationIgnored private var cycleAgain = false
@@ -133,11 +134,12 @@ public final class SyncCoordinator {
     let secret: Data
     do {
       secret = try secrets.startSecret(deviceId: pairing.deviceId)
-    } catch .unavailable {
-      health = .offline
+    } catch .missing {
+      health = .needsReset
       return
     } catch {
-      health = .needsReset
+      Self.log.error("sync.key.read \(String(describing: error), privacy: .public)")
+      health = .offline
       return
     }
     guard let folderURL = resolveFolder(pairing) else {
@@ -148,7 +150,18 @@ public final class SyncCoordinator {
   }
 
   private func loadPairing() -> SyncPairing? {
-    guard let pairing = pairingStore.load() else { return migrateExpo() }
+    let stored: SyncPairing?
+    do {
+      stored = try pairingStore.load()
+      pairingUnread = false
+    } catch {
+      let nsError = error as NSError
+      Self.log.error("sync.pairing.read domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)")
+      pairingUnread = true
+      health = .off
+      return nil
+    }
+    guard let pairing = stored else { return migrateExpo() }
     if pairing.relayOrigin != nil { return pairing }
     if SyncStopping.load(directory: paths.sync)?.pending?.deviceId == pairing.deviceId {
       pairingStore.remove()
@@ -161,7 +174,7 @@ public final class SyncCoordinator {
 
   private func migrateLegacy() -> LegacySyncPairing.Outcome {
     LegacySyncPairing.migrate(directory: paths.sync, defaultDeviceName: defaultDeviceName) { deviceId throws(KeychainProblem) in
-      try KeychainItem.expoSyncEntropy(deviceId: deviceId).read()
+      try secrets.items.read(.expoSyncEntropy(deviceId: deviceId))
     }
   }
 
@@ -331,11 +344,12 @@ public final class SyncCoordinator {
     let keys: (secret: Data, signingSeed: Data)
     do {
       keys = try await secrets.relayStart(deviceId: pairing.deviceId)
-    } catch .unavailable {
-      health = .offline
+    } catch .missing {
+      health = .needsReset
       return false
     } catch {
-      health = .needsReset
+      Self.log.error("sync.relay.key.read \(String(describing: error), privacy: .public)")
+      health = .offline
       return false
     }
     guard self.pairing?.deviceId == pairing.deviceId else { return false }
@@ -429,7 +443,7 @@ public final class SyncCoordinator {
     guard !isStopping else { return false }
     guard session != nil else {
       guard !isConnecting else { return false }
-      if pairing != nil, health == .folderProblem || health == .offline || health == .connecting {
+      if pairingUnread || health == .folderProblem || health == .offline || health == .connecting {
         await start()
         return session != nil && lastCycleSucceeded
       }

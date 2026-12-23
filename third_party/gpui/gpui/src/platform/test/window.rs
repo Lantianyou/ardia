@@ -41,6 +41,7 @@ pub(crate) struct TestWindowState {
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
     leaves_keys_to_pointer: bool,
+    keys_elsewhere: bool,
     revealed_native_views: Vec<NativeViewId>,
     reveals_native_views: bool,
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
@@ -188,6 +189,7 @@ impl TestWindow {
             attached_native_views: Rc::new(Cell::new(0)),
             focused_native_view: None,
             leaves_keys_to_pointer: false,
+            keys_elsewhere: false,
             revealed_native_views: Vec::new(),
             reveals_native_views: false,
             woken_native_views: Vec::new(),
@@ -311,6 +313,11 @@ impl TestWindow {
     #[allow(missing_docs)]
     pub fn frame_source_recoveries(&self) -> usize {
         self.0.lock().frame_source_recoveries
+    }
+
+    #[allow(missing_docs)]
+    pub fn lose_frame_request(&self) -> bool {
+        std::mem::take(&mut self.0.lock().frame_scheduled)
     }
 
     #[allow(missing_docs)]
@@ -443,6 +450,10 @@ impl TestWindow {
     /// How many native views are attached to the window.
     pub fn attached_native_view_count(&self) -> usize {
         self.0.lock().attached_native_views.get()
+    }
+
+    pub(crate) fn set_keys_elsewhere(&self, elsewhere: bool) {
+        self.0.lock().keys_elsewhere = elsewhere;
     }
 
     #[allow(missing_docs)]
@@ -1014,6 +1025,10 @@ impl PlatformWindow for TestWindow {
 
     fn leave_keys_to_pointer(&self, leaves: bool) {
         self.0.lock().leaves_keys_to_pointer = leaves;
+    }
+
+    fn keys_are_elsewhere(&self) -> bool {
+        self.0.lock().keys_elsewhere
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {

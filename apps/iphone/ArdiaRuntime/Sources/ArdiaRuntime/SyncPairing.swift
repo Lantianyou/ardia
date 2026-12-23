@@ -63,10 +63,11 @@ nonisolated public struct SyncPairingStore: Sendable {
     file = directory.appending(path: "pairing.json")
   }
 
-  public func load() -> SyncPairing? {
-    guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+  public func load() throws -> SyncPairing? {
+    guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else { return nil }
+    let handle = try FileHandle(forReadingFrom: file)
     defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest,
+    guard let data = try handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest,
       let pairing = try? JSONDecoder().decode(SyncPairing.self, from: data), pairing.version == SyncPairing.currentVersion,
       pairing.relayStop == nil || pairing.relayOrigin != nil,
       !pairing.deviceId.isEmpty, pairing.deviceId.utf8.count <= (pairing.relayOrigin == nil ? 64 : 128)

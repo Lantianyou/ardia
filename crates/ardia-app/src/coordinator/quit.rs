@@ -573,6 +573,7 @@ impl AppCoordinator {
 
     pub fn session_goes_on(&self) {
         *self.waited_for_session_end.lock() = std::time::Duration::ZERO;
+        saving::after_the_session_goes_on(self);
     }
 }
 
@@ -587,6 +588,7 @@ impl AppCoordinator {
 
     pub(crate) fn show_update_notice(&self, message: String) -> bool {
         const NOTICE_MS_PER_CHARACTER: i64 = 60;
+        const SHORTEST_NOTICE_MS: i64 = 10_000;
         let state = self.store().snapshot();
         let Some(window) = crate::approval_notices::notice_window(&state) else {
             return false;
@@ -602,7 +604,7 @@ impl AppCoordinator {
                 action: None,
                 icon: None,
                 created_at: now,
-                expires_at: Some(now + reading_time.max(ardia_ui::popovers::toast::TOAST_MS)),
+                expires_at: Some(now + reading_time.max(SHORTEST_NOTICE_MS)),
             },
         });
         true

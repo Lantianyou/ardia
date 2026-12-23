@@ -424,6 +424,8 @@ mod linux_host {
             &host, &platform, &engine, required,
         );
         a_window_builds_no_pipelines_until_it_draws(&host, &platform, &engine);
+        a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
+        input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
                 !required,
@@ -1189,6 +1191,22 @@ mod linux_host {
                 "the page has its keys on every return, wherever the pointer is",
             );
         }
+        window_manager_focuses(xid);
+        host.pump_for(Duration::from_millis(20));
+        assert_eq!(
+            engine.get_input_focus().unwrap().reply().unwrap().focus,
+            xid,
+            "the page has used up its one return"
+        );
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        window.set_focused_native_view(Some(page_id));
+        key_reaches_page(true, "GPUI gives the page its keys again");
+        window_manager_focuses(xid);
+        key_reaches_page(
+            true,
+            "a page GPUI has just focused gets its keys back from a window that never lost them",
+        );
         let over_the_page = Some((at.dst_x, at.dst_y));
         fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, over_the_page);
         window.set_focused_native_view(None);
@@ -1786,6 +1804,67 @@ mod linux_host {
         engine.sync().unwrap();
     }
 
+    fn input_waiting_after_a_late_frame_goes_before_the_hosts_work(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 42);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let heard = heard.clone();
+            move |input| {
+                match input {
+                    PlatformInput::KeyDown(_) => heard.borrow_mut().push("key"),
+                    PlatformInput::MouseDown(_) => heard.borrow_mut().push("click"),
+                    _ => {}
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        let window = Rc::new(window);
+        let late_frames = Rc::new(Cell::new(0));
+        let (person, _) = x11rb::connect(None).expect("an X connection for the input");
+        window.on_request_frame(Box::new({
+            let (window, late_frames) = (Rc::downgrade(&window), late_frames.clone());
+            move |_| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                window.schedule_frame();
+                if late_frames.get() == 0 {
+                    click_at(&person, xid, 40, 40);
+                    press_key(&person);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                late_frames.set(late_frames.get() + 1);
+            }
+        }));
+        window.schedule_frame();
+        host.pump_until(|| late_frames.get() > 0, "a late frame");
+        assert_eq!(late_frames.get(), 1);
+        assert!(
+            !host.tasks.borrow().is_empty(),
+            "a frame that is due again lets the host's work run first"
+        );
+        assert_eq!(
+            *heard.borrow(),
+            ["click", "key"],
+            "input that waited for the frame is handled before the host's work"
+        );
+        host.pump_until(|| late_frames.get() > 3, "frames to go on");
+
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
     fn a_window_builds_no_pipelines_until_it_draws(
         host: &PollLoop,
         platform: &Rc<dyn Platform>,
@@ -1826,6 +1905,50 @@ mod linux_host {
         assert!(built() <= 4, "a new opacity rebuilds only what is drawn");
 
         drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_page_waits_for_its_window_while_another_app_has_the_keys(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 40);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let page = create_page(engine);
+        let id = NativeViewId::for_test(40);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, window.scale_factor()));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        let other_app = create_page(engine);
+        engine.map_window(other_app).unwrap();
+        engine.sync().unwrap();
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+
+        focus_window(host, engine, xid);
+        focus_window(host, engine, other_app);
+        assert!(window.keys_are_elsewhere());
+        window.set_focused_native_view(Some(id));
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), other_app, "another app keeps the keys");
+        focus_window(host, engine, xid);
+        assert_eq!(focus(), page, "the page gets them when its window returns");
+        assert!(!window.keys_are_elsewhere(), "a page's keys are its window's");
+
+        window.set_focused_native_view(None);
+        focus_window(host, engine, xproto::InputFocus::POINTER_ROOT.into());
+        assert!(!window.keys_are_elsewhere(), "no window has the keys");
+        window.set_focused_native_view(Some(id));
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), page, "so the page takes them");
+
+        focus_window(host, engine, engine.setup().roots[0].root);
+        drop(attachment);
+        drop(window);
+        engine.destroy_window(page).unwrap();
+        engine.destroy_window(other_app).unwrap();
+        engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
     }
 

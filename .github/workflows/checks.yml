@@ -43,6 +43,7 @@ on:
       - "infra/sync-relay/**"
       - "infra/vault/**"
       - "infra/hexclave-cli/**"
+      - "infra/lib.sh"
       - ".agents/**"
       - ".claude/**"
       - ".config/**"
@@ -214,6 +215,7 @@ jobs:
                 "infra/docs/**",
                 "infra/sync-relay/**",
                 "infra/hexclave-cli/**",
+                "infra/lib.sh",
                 ".agents/**",
                 ".claude/**",
                 ".config/**",

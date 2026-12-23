@@ -220,6 +220,25 @@ test("a failed or cancelled check fails the gate, a skipped one doesn't", () => 
   assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "NEUTRAL" })] }).state, "success");
 });
 
+test("platform builds that are out of scope may be skipped, but not when the scope or a build failed", () => {
+  const builds = [["Linux", "Linux GPUI (x64)", 70], ["Windows", "Windows GPUI (x64 build)", 60], ["Windows", "Windows GPUI (x64)", 60], ["Windows", "Windows GPUI (arm64 build)", 60], ["Windows", "Windows GPUI (arm64)", 60]];
+  const contexts = [
+    ...green(),
+    run("Linux", "identity", { suiteId: 70 }),
+    run("Windows", "identity", { suiteId: 60 }),
+    ...builds.map(([workflow, name, suiteId]) => run(workflow, name, { suiteId, conclusion: "SKIPPED" })),
+  ];
+  assert.equal(evalGate({ contexts }).state, "success");
+  for (const [workflow, name] of [["Linux", "identity"], ["Windows", "identity"], ["Windows", "Windows GPUI (x64 build)"]]) {
+    for (const conclusion of ["FAILURE", "CANCELLED"]) {
+      const broken = contexts.map((check) => (check.workflow === workflow && check.name === name ? { ...check, conclusion } : check));
+      const verdict = evalGate({ contexts: broken });
+      assert.equal(verdict.state, "failure", `${workflow} / ${name} ${conclusion}`);
+      assert.ok(verdict.reasons.join("\n").includes(name));
+    }
+  }
+});
+
 test("scoped desktop checks accept planned skips but every aggregate must pass", () => {
   const aggregates = ["GPUI crates", "GPUI Linux shards", "GPUI Windows shards"];
   const skipped = ["GPUI macOS bundle", "GPUI macOS (native)", "GPUI Windows (x64) shard 1", "GPUI lint (Windows)"];
@@ -1212,7 +1231,7 @@ const METADATA_SCRIPTS = {
     labels: [[metadataScript("gate", "land/gate", "labels")]],
     nudge: [[metadataScript("nudge", "land/nudge", "run", ", boardGeneratedAt: process.env.BOARD_GENERATED_AT"), { BOARD_GENERATED_AT: "${{ steps.board.outputs.generated_at }}" }]],
   },
-  "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]] },
+  "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]], "cla-comment": [[metadataScript("cla", "cla/cla", "run")]] },
   "stale.yml": { stale: [[metadataScript("stale", "stale/stale", "run")]] },
   "vouch-check-pr.yml": { vouch: [[metadataScript("vouch", "vouch/vouch", "run")]] },
   "vouch-manage.yml": { manage: [[metadataScript("vouch", "vouch/vouch", "listChanged")]] },
@@ -1324,7 +1343,7 @@ test("every job an event from a pull request, comment, issue, check or another r
       labels: { issues: "write", contents: "read" },
       nudge: { actions: "write", contents: "read" },
     },
-    "cla.yml": { cla: { actions: "write", contents: "write", "pull-requests": "write" } },
+    "cla.yml": { cla: { contents: "write", "pull-requests": "write" }, "cla-comment": { actions: "write", contents: "write", "pull-requests": "write" } },
     "stale.yml": { stale: { contents: "read", issues: "write", "pull-requests": "write" } },
     "vouch-check-pr.yml": { vouch: vouchRules },
     "vouch-manage.yml": { manage: { ...vouchRules, contents: "write" } },
