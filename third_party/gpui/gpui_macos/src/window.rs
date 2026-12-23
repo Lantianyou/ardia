@@ -6155,6 +6155,7 @@ fn present_commit_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         let frames = frames.clone();
         let interval = gesture_present::refresh_interval(&lock);
         if frames.enter_material_motion_mode(&mut lock.renderer, interval) {
+            if std::env::var_os("STALL14375").is_some() { std::thread::sleep(std::time::Duration::from_millis(120)); }
             let requested = lock.commit_request.hand_off_to_next_frame();
             frames.mark_gesture_wanted();
             let retry = requested || lock.unpresented_frames > 0;
