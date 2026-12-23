@@ -56,7 +56,7 @@ class ArdiaRustApp : Application(), SyncOwner {
     private val settledState = MutableStateFlow(false)
     val settled: StateFlow<Boolean> = settledState.asStateFlow()
     internal val pendingIntent = MutableStateFlow<Intent?>(null)
-    private var launchSearchDecided = false
+    internal var launchSearchDecided = false
 
     internal fun opensSearchOnLaunch(browser: Browser): Boolean {
         if (launchSearchDecided) return false

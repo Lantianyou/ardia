@@ -252,6 +252,7 @@ public final class AppModel {
     case .voiceSearch:
       isIncognito = false
       if canSearchByVoice() {
+        send(.closeSearch)
         send(.presentCover(.voiceSearch))
       } else {
         send(.openSearch(SearchSession(anchor: nil, incognito: false)))
