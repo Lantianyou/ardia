@@ -185,16 +185,15 @@ fn default_flag(key: &str, fallback: bool) -> bool {
     if MainThreadMarker::new().is_none() {
         return fallback;
     }
+    let Some(defaults) = crate::platform::preferences::own() else {
+        return fallback;
+    };
     unsafe {
-        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-        if defaults.is_null() {
-            return fallback;
-        }
-        let value: *mut AnyObject = msg_send![defaults, objectForKey: &*ns(key)];
+        let value: *mut AnyObject = msg_send![&*defaults, objectForKey: &*ns(key)];
         if value.is_null() {
             fallback
         } else {
-            msg_send![defaults, boolForKey: &*ns(key)]
+            msg_send![&*defaults, boolForKey: &*ns(key)]
         }
     }
 }

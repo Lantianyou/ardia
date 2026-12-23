@@ -31,6 +31,14 @@ struct BundleDisk {
 }
 
 impl BundleDisk {
+    fn store(&self) -> Option<Retained<AnyObject>> {
+        #[cfg(test)]
+        if self.kind == BundleKind::Unregistered {
+            return crate::platform::preferences::at(&self.path.with_extension("preferences"));
+        }
+        defaults()
+    }
+
     fn pending_key(&self) -> Option<Retained<NSString>> {
         #[cfg(test)]
         if self.kind == BundleKind::Unregistered {
@@ -83,9 +91,12 @@ pub(super) fn icns_decodes(icns: &[u8]) -> bool {
     })
 }
 
-pub(super) fn stored_pairs(key: &str) -> Vec<(String, String)> {
+pub(super) fn stored_pairs(
+    store: impl FnOnce() -> Option<Retained<AnyObject>>,
+    key: &str,
+) -> Vec<(String, String)> {
     autoreleasepool(|_| {
-        let Some(defaults) = defaults() else {
+        let Some(defaults) = store() else {
             return Vec::new();
         };
         let key = NSString::from_str(key);
@@ -117,9 +128,13 @@ pub(super) fn stored_pairs(key: &str) -> Vec<(String, String)> {
     })
 }
 
-fn store_pairs(key: &str, pairs: &[(String, String)]) {
+fn store_pairs(
+    store: impl FnOnce() -> Option<Retained<AnyObject>>,
+    key: &str,
+    pairs: &[(String, String)],
+) {
     autoreleasepool(|_| {
-        let Some(defaults) = defaults() else {
+        let Some(defaults) = store() else {
             return;
         };
         let key = NSString::from_str(key);
@@ -143,17 +158,18 @@ fn store_pairs(key: &str, pairs: &[(String, String)]) {
 
 impl IconDisk for BundleDisk {
     fn written(&self) -> Vec<(String, String)> {
-        stored_pairs(&self.written_key)
+        stored_pairs(|| self.store(), &self.written_key)
     }
 
     fn remember(&self, written: Vec<(String, String)>) {
-        store_pairs(&self.written_key, &written);
+        store_pairs(|| self.store(), &self.written_key, &written);
     }
 
     fn pick(&self) -> Option<Pick> {
-        let (id, replaces) = stored_pairs(&crate::bundle_icon::pick_key(&self.path))
-            .into_iter()
-            .next()?;
+        let (id, replaces) =
+            stored_pairs(|| self.store(), &crate::bundle_icon::pick_key(&self.path))
+                .into_iter()
+                .next()?;
         Some(Pick {
             id,
             replaces: (!replaces.is_empty()).then_some(replaces),
@@ -165,7 +181,11 @@ impl IconDisk for BundleDisk {
             .map(|pick| (pick.id.clone(), pick.replaces.clone().unwrap_or_default()))
             .into_iter()
             .collect();
-        store_pairs(&crate::bundle_icon::pick_key(&self.path), &stored);
+        store_pairs(
+            || self.store(),
+            &crate::bundle_icon::pick_key(&self.path),
+            &stored,
+        );
     }
 
     fn probe(&self) -> IconProbe {
@@ -254,7 +274,7 @@ impl IconDisk for BundleDisk {
 
     fn refresh_pending(&self) -> bool {
         autoreleasepool(|_| {
-            let (Some(defaults), Some(key)) = (defaults(), self.pending_key()) else {
+            let (Some(defaults), Some(key)) = (self.store(), self.pending_key()) else {
                 return false;
             };
             let pending: Bool = unsafe { msg_send![&*defaults, boolForKey: &*key] };
@@ -264,7 +284,7 @@ impl IconDisk for BundleDisk {
 
     fn set_refresh_pending(&self, pending: bool) {
         autoreleasepool(|_| {
-            let (Some(defaults), Some(key)) = (defaults(), self.pending_key()) else {
+            let (Some(defaults), Some(key)) = (self.store(), self.pending_key()) else {
                 return;
             };
             if pending {

@@ -9,6 +9,7 @@ use super::{
     SwitchEvent, allowed_channels, current_channel, display_version, note_later, pending_update,
     set_pending,
 };
+pub(super) use crate::platform::preferences::own as defaults;
 use driver::QuietDriver;
 
 pub const STARTS_ON_LAUNCH: bool = true;
@@ -176,13 +177,6 @@ pub fn set_default_integer(key: &str, value: i64) {
     };
     let key = NSString::from_str(key);
     let _: () = unsafe { msg_send![&*defaults, setInteger: value as isize, forKey: &*key] };
-}
-
-pub(super) fn defaults() -> Option<Retained<AnyObject>> {
-    if cfg!(test) {
-        return None;
-    }
-    unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
 }
 
 pub fn short_version() -> Option<String> {

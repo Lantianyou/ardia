@@ -18,12 +18,10 @@ unsafe extern "C" {
 static SYSTEM: OnceLock<Option<Preferred>> = OnceLock::new();
 
 fn show_scroll_bars() -> Option<String> {
-    unsafe {
-        let defaults: Retained<AnyObject> = msg_send![class!(NSUserDefaults), standardUserDefaults];
-        let key = NSString::from_str("AppleShowScrollBars");
-        let value: Option<Retained<NSString>> = msg_send![&*defaults, stringForKey: &*key];
-        value.map(|value| value.to_string())
-    }
+    let defaults = crate::platform::preferences::own()?;
+    let key = NSString::from_str("AppleShowScrollBars");
+    let value: Option<Retained<NSString>> = unsafe { msg_send![&*defaults, stringForKey: &*key] };
+    value.map(|value| value.to_string())
 }
 
 unsafe extern "C-unwind" fn preferred(class: &AnyClass, cmd: Sel) -> isize {

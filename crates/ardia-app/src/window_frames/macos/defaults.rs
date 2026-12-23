@@ -6,6 +6,7 @@ use objc2::runtime::AnyObject;
 use objc2_foundation::NSString;
 
 use super::BOOK;
+use crate::platform::preferences;
 
 pub fn use_defaults_dir(dir: Option<&Path>) {
     BOOK.with(|book| {
@@ -15,39 +16,18 @@ pub fn use_defaults_dir(dir: Option<&Path>) {
     });
 }
 
-fn bundle_id() -> String {
-    unsafe {
-        let bundle: *mut AnyObject = msg_send![objc2::class!(NSBundle), mainBundle];
-        if bundle.is_null() {
-            return "dev.ardia.browser".into();
-        }
-        let id: *mut NSString = msg_send![bundle, bundleIdentifier];
-        if id.is_null() {
-            "dev.ardia.browser".into()
-        } else {
-            (*id).to_string()
-        }
-    }
-}
-
 fn defaults() -> Option<Retained<AnyObject>> {
     if let Some(known) = BOOK.with(|book| book.borrow().defaults.clone()) {
         return Some(known);
     }
     let dir = BOOK.with(|book| book.borrow().defaults_dir.clone());
-    let made: Option<Retained<AnyObject>> = unsafe {
-        match dir {
-            Some(dir) => {
-                let suite = dir.join("Preferences").join(bundle_id());
-                let name = NSString::from_str(&suite.to_string_lossy());
-                let alloc: *mut AnyObject = msg_send![objc2::class!(NSUserDefaults), alloc];
-                let made: *mut AnyObject = msg_send![alloc, initWithSuiteName: &*name];
-                Retained::from_raw(made)
-            }
-            None => msg_send![objc2::class!(NSUserDefaults), standardUserDefaults],
+    let made = match dir {
+        Some(dir) => {
+            let id = preferences::bundle_id().unwrap_or_else(|| "dev.ardia.browser".into());
+            preferences::at(&dir.join("Preferences").join(id))?
         }
+        None => preferences::own()?,
     };
-    let made = made?;
     BOOK.with(|book| book.borrow_mut().defaults = Some(made.clone()));
     Some(made)
 }

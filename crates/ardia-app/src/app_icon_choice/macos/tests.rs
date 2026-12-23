@@ -85,15 +85,12 @@ fn the_decoder_keeps_a_real_icns_and_rejects_a_bare_header() {
 
 #[test]
 fn a_change_to_the_icon_style_reaches_the_watcher() {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
+    use objc2::msg_send;
     use objc2_foundation::NSString;
     use std::sync::atomic::Ordering;
-    let suite = NSString::from_str(&format!("dev.ardia.w130.iconstyle.{}", std::process::id()));
-    let alloc: objc2::rc::Allocated<AnyObject> =
-        unsafe { msg_send![class!(NSUserDefaults), alloc] };
-    let defaults: Retained<AnyObject> = unsafe { msg_send![alloc, initWithSuiteName: &*suite] };
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("iconstyle.preferences");
+    let defaults = crate::platform::preferences::at(&store).expect("a store");
     let watcher = super::observe_icon_style(&defaults).expect("a watcher");
     let before = super::ICON_STYLE_CHANGES.load(Ordering::Relaxed);
     let key = NSString::from_str(super::ICON_THEME_KEY);
@@ -101,8 +98,6 @@ fn a_change_to_the_icon_style_reaches_the_watcher() {
     let _: () = unsafe { msg_send![&*defaults, setObject: &*tinted, forKey: &*key] };
     let after = super::ICON_STYLE_CHANGES.load(Ordering::Relaxed);
     let _: () = unsafe { msg_send![&*defaults, removeObserver: &*watcher, forKeyPath: &*key] };
-    let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
-    let _: () = unsafe { msg_send![&*defaults, removePersistentDomainForName: &*suite] };
     assert!(
         after > before,
         "switching to Tinted reaches the watcher at once"
@@ -133,31 +128,13 @@ fn a_light_or_dark_switch_reaches_the_watcher() {
     );
 }
 
-fn forget_defaults(keys: &[String]) {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-    let defaults: Option<Retained<AnyObject>> =
-        unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
-    if let Some(defaults) = defaults {
-        for key in keys {
-            let key = NSString::from_str(key);
-            let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
-        }
-    }
-}
-
 #[test]
 fn a_pick_made_under_tinted_replaces_a_finder_icon_after_a_relaunch() {
-    use crate::bundle_icon::pick_key;
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Picked.app");
     std::fs::create_dir_all(&bundle).unwrap();
     let pid = std::process::id();
     let ours_key = format!("ACAppIconWritten.TestPickedUnderTinted.{pid}");
-    let keys = [ours_key.clone(), pick_key(&bundle)];
-    forget_defaults(&keys);
 
     let users_icon = install_finder_icon(&bundle);
     let picked = bundle::test_writer(bundle.clone(), ours_key.clone());
@@ -190,7 +167,6 @@ fn a_pick_made_under_tinted_replaces_a_finder_icon_after_a_relaunch() {
         .unwrap();
     let state = relaunched.state_now("plum");
     let left = bundle::test_writer(bundle.clone(), ours_key).waiting_pick();
-    forget_defaults(&keys);
     assert_eq!(state, "picked");
     assert_ne!(bundle::probe(&bundle), users_icon);
     assert_eq!(left, None);
@@ -246,13 +222,12 @@ fn a_custom_icon_flag_left_without_its_icon_is_cleared_at_launch() {
     set_custom_icon_flag(&bundle);
     assert_eq!(bundle::probe(&bundle), IconProbe::BareFlag);
     let key = format!("ACAppIconWritten.TestFlagOnly.{}", std::process::id());
-    let writer = bundle::test_writer(bundle.clone(), key.clone());
+    let writer = bundle::test_writer(bundle.clone(), key);
     writer
         .sync("default", None)
         .expect("sync starts")
         .join()
         .unwrap();
-    forget_defaults(&[key]);
     assert_eq!(writer.state_now("default"), "default");
     assert!(!has_custom_icon_flag(&bundle));
     assert_eq!(bundle::probe(&bundle), IconProbe::None);
@@ -260,15 +235,13 @@ fn a_custom_icon_flag_left_without_its_icon_is_cleared_at_launch() {
 
 #[test]
 fn a_launch_on_default_leaves_the_users_finder_icon_and_takes_back_only_ardias() {
-    use crate::bundle_icon::{pick_key, set_custom_icon_flag};
+    use crate::bundle_icon::set_custom_icon_flag;
     use crate::dock_default::DefaultDock;
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Customised.app");
     std::fs::create_dir_all(&bundle).unwrap();
     let pid = std::process::id();
     let ours_key = format!("ACAppIconWritten.TestCustomisedOurs.{pid}");
-    let keys = [ours_key.clone(), pick_key(&bundle)];
-    forget_defaults(&keys);
     let ours = bundle::test_disk(bundle.clone(), ours_key.clone());
     let before = DefaultDock::of_bundle(&bundle, &ours.written(), bundle::icns_decodes);
 
@@ -295,7 +268,6 @@ fn a_launch_on_default_leaves_the_users_finder_icon_and_takes_back_only_ardias()
     fork.push("/..namedfork/rsrc");
     std::fs::write(fork, b"....icnsBAD.....icns").unwrap();
     let broken_icns = DefaultDock::of_bundle(&broken, &[], bundle::icns_decodes);
-    forget_defaults(&keys);
     assert_eq!(before, DefaultDock::Reset);
     assert_eq!(users, DefaultDock::LeaveUsersIcon);
     assert_eq!(ardias, DefaultDock::BundleArtwork);
@@ -305,11 +277,6 @@ fn a_launch_on_default_leaves_the_users_finder_icon_and_takes_back_only_ardias()
 
 #[test]
 fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
     let dir = tempfile::tempdir().unwrap();
     let pid = std::process::id();
     let keys: Vec<String> = (0..3)
@@ -359,7 +326,6 @@ fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
         ));
     }
 
-    let mut damaged_keys = Vec::new();
     for (shown, chosen) in [("default", false), ("noir", true)] {
         let damaged = dir.path().join(format!("Damaged-{shown}.app"));
         std::fs::create_dir_all(&damaged).unwrap();
@@ -381,8 +347,7 @@ fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
         );
 
         let damaged_key = format!("ACAppIconWritten.TestDamaged.{pid}.{shown}");
-        let damaged_writer = bundle::test_writer(damaged.clone(), damaged_key.clone());
-        damaged_keys.push(damaged_key);
+        let damaged_writer = bundle::test_writer(damaged.clone(), damaged_key);
         damaged_writer
             .sync(shown, chosen.then_some(shown))
             .expect("sync starts")
@@ -395,15 +360,6 @@ fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
             assert!(matches!(probed, crate::bundle_icon::IconProbe::Valid(_)));
         } else {
             assert_eq!(probed, crate::bundle_icon::IconProbe::None);
-        }
-    }
-
-    let defaults: Option<Retained<AnyObject>> =
-        unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
-    if let Some(defaults) = defaults {
-        for key in keys.iter().chain(damaged_keys.iter()) {
-            let k = NSString::from_str(key);
-            let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*k] };
         }
     }
 }

@@ -5,7 +5,6 @@ use std::sync::Once;
 
 use crate::host_window::backend::ns_window_ptr;
 use block2::RcBlock;
-use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSString};
@@ -114,16 +113,12 @@ pub fn space_switches() -> u64 {
 }
 
 fn always_visible_in_full_screen() -> bool {
-    unsafe {
-        let defaults: Option<Retained<AnyObject>> =
-            msg_send![class!(NSUserDefaults), standardUserDefaults];
-        let Some(defaults) = defaults else {
-            return false;
-        };
-        let key = NSString::from_str("AppleMenuBarVisibleInFullscreen");
-        let visible: Bool = msg_send![&*defaults, boolForKey: &*key];
-        visible.as_bool()
-    }
+    let Some(defaults) = crate::platform::preferences::own() else {
+        return false;
+    };
+    let key = NSString::from_str("AppleMenuBarVisibleInFullscreen");
+    let visible: Bool = unsafe { msg_send![&*defaults, boolForKey: &*key] };
+    visible.as_bool()
 }
 
 fn rect(rect: NSRect) -> ScreenRect {

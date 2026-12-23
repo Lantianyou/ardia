@@ -1,0 +1,15 @@
+id: own-preferences-outside-opener
+valid:
+  - "fn saved() -> Option<Retained<AnyObject>> { crate::platform::preferences::own() }"
+  - "fn store(dir: &Path) -> Option<Retained<AnyObject>> { crate::platform::preferences::at(&dir.join(\"icons\")) }"
+  - "fn suite(name: &NSString) -> *mut AnyObject { unsafe { let alloc: *mut AnyObject = msg_send![class!(NSUserDefaults), alloc]; msg_send![alloc, initWithSuiteName: name] } }"
+invalid:
+  - "fn defaults() -> Option<Retained<AnyObject>> { unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] } }"
+  - "fn defaults() -> *mut AnyObject { unsafe { msg_send![objc2::class!(NSUserDefaults), standardUserDefaults] } }"
+  - "fn defaults() -> Retained<NSUserDefaults> { NSUserDefaults::standardUserDefaults() }"
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn forgets() { let defaults: Retained<AnyObject> = unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }; }
+    }

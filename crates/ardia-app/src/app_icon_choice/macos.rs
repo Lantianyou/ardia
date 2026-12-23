@@ -19,6 +19,7 @@ use super::{
 use crate::bundle_icon::WRITTEN_KEY;
 use crate::control_scope::PerScope;
 use crate::dock_default::{DefaultDock, DockDraws, LaunchIcon};
+use crate::platform::preferences::own as defaults;
 use ardia_theme::winter_icon::WinterIconThemeKey;
 use bundle::{helper_writers, icns_decodes, stored_pairs, writer};
 
@@ -38,10 +39,6 @@ pub fn current() -> &'static str {
 
 pub fn saved_by(_deadline: std::time::Instant) -> ardia_state::settled::Settled {
     ardia_state::settled::Settled::DONE
-}
-
-fn defaults() -> Option<Retained<AnyObject>> {
-    unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
 }
 
 pub fn saved() -> Option<String> {
@@ -321,7 +318,7 @@ pub fn watch_icon_style() {
 
 pub fn note_launch() {
     if let Some(path) = bundle_path() {
-        let written = stored_pairs(WRITTEN_KEY);
+        let written = stored_pairs(defaults, WRITTEN_KEY);
         LAUNCH_ICON.note(DefaultDock::of_bundle(&path, &written, icns_decodes));
     }
 }

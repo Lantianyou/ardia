@@ -1,0 +1,12 @@
+id: own-preferences-outside-opener
+language: rust
+severity: error
+message: "opens this Mac's own preferences directly, so a test that reaches it writes a file into ~/Library/Preferences"
+note: "A process without a bundle ID gets a preferences file named after its executable (#13821). Use crate::platform::preferences::own(), which is None in tests and in any process without a bundle ID, or preferences::at(path) for a store a test owns."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/ardia-app/src/preferences/macos.rs
+rule:
+  kind: identifier
+  regex: ^standardUserDefaults$

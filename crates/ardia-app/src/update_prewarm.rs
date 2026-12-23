@@ -1393,6 +1393,7 @@ mod platform {
     use objc2_foundation::{NSNumber, NSString};
 
     use super::{BundleInfo, LAST_RUN_KEY, PrewarmRecord, StagedApp, staged_app_in};
+    use crate::platform::preferences;
 
     const K_SEC_CS_DEFAULT_FLAGS: u32 = 0;
     const K_SEC_CS_CHECK_ALL_ARCHITECTURES: u32 = 1 << 0;
@@ -1683,9 +1684,7 @@ mod platform {
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
         autoreleasepool(|_| {
-            let defaults: Option<Retained<AnyObject>> =
-                unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
-            let Some(defaults) = defaults else {
+            let Some(defaults) = preferences::own() else {
                 return;
             };
             let dict: Retained<AnyObject> =
@@ -1712,9 +1711,7 @@ mod platform {
     pub fn last_run_for_current_build() -> Option<PrewarmRecord> {
         let current = main_bundle_string("CFBundleVersion")?;
         autoreleasepool(|_| {
-            let defaults: Option<Retained<AnyObject>> =
-                unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
-            let defaults = defaults?;
+            let defaults = preferences::own()?;
             let pref_key = NSString::from_str(LAST_RUN_KEY);
             let dict: Option<Retained<AnyObject>> =
                 unsafe { msg_send![&*defaults, dictionaryForKey: &*pref_key] };

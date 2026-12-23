@@ -202,6 +202,8 @@ pub(crate) mod pointer_input;
 pub mod policy;
 #[path = "../popup_host/macos.rs"]
 mod popup_host;
+#[path = "../preferences/macos.rs"]
+pub(crate) mod preferences;
 #[path = "../premain/macos.rs"]
 pub(crate) mod premain;
 #[path = "../private_pasteboard/macos.rs"]
