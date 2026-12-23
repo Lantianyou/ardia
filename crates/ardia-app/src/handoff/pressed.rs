@@ -34,6 +34,10 @@ fn opened(cx: &mut TestAppContext) -> (Arc<AppCoordinator>, TabId, AnyWindowHand
         },
     );
     app.start();
+    assert!(
+        !crate::calendar::watches(&app.store),
+        "the calendar's thread would redraw this window at any moment"
+    );
     app.pump();
     let window = app.focused_window().expect("a window");
     let tab = app
