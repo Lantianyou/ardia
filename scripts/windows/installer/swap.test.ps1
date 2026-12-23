@@ -231,7 +231,7 @@ end;
   foreach ($name in "ArdiaApp.dll", "chrome.dll") {
     $holder = Start-Holder $name "loaded" 12
     Wait-Holding
-    Assert-Equal (Invoke-Setup $new) 5 "an update while a program has $name loaded"
+    Assert-Equal (Invoke-Setup $new) 4 "an update while a program has $name loaded"
     Assert-Same $was "an update while a program has $name loaded"
     $holder.WaitForExit()
     Assert-Equal $holder.ExitCode 0 "the program that has $name loaded"
@@ -243,7 +243,7 @@ end;
   $holder = Start-Holder "chrome.dll" "loaded" 20
   Wait-Holding
   $setup.WaitForExit()
-  Assert-Equal $setup.ExitCode 5 "an update when a program loads the old chrome.dll in the middle of the swap"
+  Assert-Equal $setup.ExitCode 4 "an update when a program loads the old chrome.dll in the middle of the swap"
   Assert-Same $was "an update when a program loads the old chrome.dll in the middle of the swap"
   $holder.WaitForExit()
   Assert-Equal $holder.ExitCode 0 "the program that loads the old chrome.dll"
@@ -261,7 +261,7 @@ end;
   }
   Write-Host "swap: a file held for 2 seconds only delays the update"
 
-  Assert-Equal (Invoke-Setup $unkept "/NOCLOSEAPPLICATIONS", "/relaunch=1") 5 "an update that can't keep the old files"
+  Assert-Equal (Invoke-Setup $unkept "/NOCLOSEAPPLICATIONS", "/relaunch=1") 4 "an update that can't keep the old files"
   Assert-Same $was "an update that can't keep the old files"
   Assert-Equal ([System.IO.File]::ReadAllText("$unkept.blocked")) "-1" "the note of an update that can't keep the old files"
   Write-Host "swap: an update that can't keep the old files changes nothing and names the disk, not a running Ardia"
@@ -269,7 +269,7 @@ end;
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
   $holder = Start-Holder "ArdiaApp.dll" "new" 10
   try { $code = Invoke-Setup $new } finally { $held.Dispose() }
-  Assert-Equal $code 5 "an update that has to go back while ArdiaApp.dll is held"
+  Assert-Equal $code 4 "an update that has to go back while ArdiaApp.dll is held"
   Assert-Same $was "an update that has to go back while ArdiaApp.dll is held"
   if (-not (Get-Said).Contains("ArdiaApp.dll was in use for a moment")) { throw "ArdiaApp.dll wasn't held on the way back" }
   $holder.WaitForExit()
@@ -278,7 +278,7 @@ end;
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
   $holder = Start-Holder "locales\added.pak" "new" 10
   try { $code = Invoke-Setup $new } finally { $held.Dispose() }
-  Assert-Equal $code 5 "an update that has to go back while a new file is held"
+  Assert-Equal $code 4 "an update that has to go back while a new file is held"
   Assert-Same $was "an update that has to go back while a new file is held"
   $holder.WaitForExit()
   Assert-Equal $holder.ExitCode 0 "the program that holds the new file"
@@ -313,7 +313,7 @@ end;
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
   $holder = Start-Holder "ArdiaApp.dll" "new" 20
   try { $code = Invoke-Setup $impatient "/NOCLOSEAPPLICATIONS", "/relaunch=1" } finally { $held.Dispose() }
-  Assert-Equal $code 5 "an update that can't go back in time"
+  Assert-Equal $code 4 "an update that can't go back in time"
   $holder.WaitForExit()
   if ((Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -or -not (Test-Path -LiteralPath (Join-Path $staging "swap.txt"))) { throw "an update that can't go back in time opens Ardia or forgets the way back" }
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after one that couldn't go back in time"
