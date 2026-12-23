@@ -43,6 +43,7 @@ public final class SyncCoordinator {
   @ObservationIgnored let defaultDeviceName: String
   @ObservationIgnored var session: SyncClient?
   @ObservationIgnored private var folder: CoordinatedSyncFolder?
+  @ObservationIgnored private var pairingUnread = false
   @ObservationIgnored private var pendingEntropy: Data?
   @ObservationIgnored private var cycleTask: Task<Void, Never>?
   @ObservationIgnored private var cycleAgain = false
@@ -138,10 +139,12 @@ public final class SyncCoordinator {
     let stored: SyncPairing?
     do {
       stored = try pairingStore.load()
+      pairingUnread = false
     } catch {
       let nsError = error as NSError
       Self.log.error("sync.pairing.read domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)")
-      health = .offline
+      pairingUnread = true
+      health = .off
       return nil
     }
     guard let pairing = stored else { return migrateExpo() }
@@ -374,7 +377,7 @@ public final class SyncCoordinator {
   @discardableResult
   public func cycleNow(deadline: Duration? = nil) async -> Bool {
     guard session != nil else {
-      if health == .folderProblem || health == .offline || health == .connecting {
+      if (pairingUnread && !isConnecting) || health == .folderProblem || health == .offline || health == .connecting {
         await start()
         return lastCycleSucceeded
       }

@@ -91,7 +91,7 @@ struct SyncSecretsTests {
     func lock() {}
   }
 
-  let device = "phoneaaaaaaaaaaaaaaaaaaaaa"
+  let device = "phone-" + UUID().uuidString.lowercased()
   let entropy = Data((0..<32).map { UInt8($0) })
   let items = Items()
   let keys = Keys()
@@ -340,7 +340,7 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
-  @Test("A pairing file that can't be read right now isn't taken for a phone that never synced")
+  @Test("A pairing file that couldn't be read at launch is read again, and sync starts")
   func unreadablePairing() async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
@@ -351,7 +351,8 @@ struct SyncSecretsTests {
     try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
     await sync.start()
-    #expect(sync.health == .offline)
+    #expect(sync.pairing == nil)
+    #expect(sync.health == .off)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
     await sync.cycleNow()
     #expect(sync.pairing?.deviceId == pairing.deviceId)
