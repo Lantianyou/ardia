@@ -258,6 +258,15 @@ A new or changed screen is asked directly, as before, and so is one whose answer
    NSScreen* primary = NSScreen.screens.firstObject;
  
    // Convert work area's coordinate systems.
+@@ -122,7 +330,7 @@
+     // Disable HDR on Intel laptop screens because performance is unacceptably
+     // bad.
+     // https://crbug.com/1402882
+-    if (CGDisplayIsBuiltin(display_id) && max_potential_edr_value <= 2.f) {
++    if (details.built_in && max_potential_edr_value <= 2.f) {
+       enable_hdr = false;
+     }
+ #endif
 @@ -183,35 +391,54 @@
    }
    display.set_is_monochrome(CGDisplayUsesForceToGray());
@@ -392,8 +401,8 @@ A new or changed screen is asked directly, as before, and so is one whose answer
      DISPLAY_LOG(DEBUG) << "-[NSScreen screens] changed before notification.";
 -    return BuildDisplayForScreen(screen).display;
 +    return BuildDisplayForScreen(screen, known_screens_).display;
-   }
- 
++  }
++
 +  void AskAboutKnownScreens() {
 +    if (!known_screens_.enabled() || !known_screens_.Ask()) {
 +      return;
@@ -416,8 +425,8 @@ A new or changed screen is asked directly, as before, and so is one whose answer
 +    screen_questions_->PostTaskAndReplyWithResult(
 +        FROM_HERE, base::BindOnce(&AskAboutScreens, std::move(screens)),
 +        base::BindOnce(&ScreenMac::OnScreenAnswer, weak_factory_.GetWeakPtr()));
-+  }
-+
+   }
+ 
 +  void OnScreenAnswer(std::vector<ScreenAnswer> answers) {
 +    const KnownScreens::Outcome outcome = known_screens_.Answer(answers);
 +    if (outcome.ask_again) {

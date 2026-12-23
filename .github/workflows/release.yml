@@ -558,7 +558,7 @@ jobs:
               set -- scripts/ci/{select-root-tests,workflow-paths,promises}.test.mjs \
                 scripts/{build-gpui-macos,dev-hot,gpui-ux-invariants,native-popover,symbolicate-crash,verify-packaged-features}.test.mjs \
                 engine/engine-key.test.mjs \
-                packages/ardiacore/tests/{engine-match,invisible-window-pin,video-upscaling}.test.mjs ;;
+                packages/ardiacore/tests/{engine-match,invisible-window-pin,mac-known-screens-off-main,video-upscaling}.test.mjs ;;
             *) exit 1 ;;
           esac
           node --no-warnings --test --test-concurrency=4 "$@"

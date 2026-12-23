@@ -11,7 +11,14 @@ const screens = added.match(/struct ScreenKey \{[^]+?(?=\nbool MayAskAboutScreen
 
 const kept = added.match(/constexpr size_t kMostUnpluggedScreensKept = .+;/)[0];
 
-const program = (screens) => `
+const whole = (start) => {
+  const from = added.indexOf(start);
+  assert.notEqual(from, -1, start);
+  return added.slice(from, added.indexOf("\n}\n", from) + 3);
+};
+const building = ["ScreenKey KeyForScreen(", "ScreenDetails DetailsForScreen(", "std::vector<DisplayMac> BuildKnownDisplays("].map(whole).join("\n");
+
+const program = (screens, building_ = building) => `
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <cstdio>
@@ -20,23 +27,58 @@ const program = (screens) => `
 #include <set>
 #include <functional>
 using CGDirectDisplayID = uint32_t;
-@class NSScreen;
+@interface FakeScreen : NSObject
+@property(class) NSArray<FakeScreen*>* screens;
+@property NSDictionary* deviceDescription;
+@property NSRect frame;
+@property CGFloat backingScaleFactor;
+@property int area;
+@property std::string name;
+@end
+@implementation FakeScreen
+static NSArray<FakeScreen*>* connected = nil;
++ (NSArray<FakeScreen*>*)screens { return connected; }
++ (void)setScreens:(NSArray<FakeScreen*>*)screens { connected = screens; }
+@end
+#define NSScreen FakeScreen
 ${kept}
 ${screens}
+static int direct_questions = 0;
+static ScreenDetails AskAboutScreen(NSScreen* s, CGDirectDisplayID) { direct_questions++; return {NSMakeRect(s.frame.origin.x, 0, 900, 900 - s.area), 60, 0, false, s.name}; }
+struct DisplayMac { ScreenKey key; ScreenDetails details; };
+static ScreenDetails DetailsForScreen(NSScreen* screen, KnownScreens& known);
+static ScreenKey KeyForScreen(NSScreen* screen);
+static DisplayMac BuildDisplayForScreen(NSScreen* screen, KnownScreens& known) { return {KeyForScreen(screen), DetailsForScreen(screen, known)}; }
+${building_}
 struct Monitor { std::string id; int number; int area; };
-static ScreenKey Key(const Monitor& m) { return {(CGDirectDisplayID)m.number, NSMakeRect(m.number * 1000, 0, 900, 900), 1, @{}}; }
+static ScreenKey Key(const Monitor& m) { return {(CGDirectDisplayID)m.number, NSMakeRect(m.number * 1000, 0, 900, 900), 1, @{@"NSScreenNumber" : @(m.number)}}; }
 static ScreenDetails Truth(const Monitor& m) { return {NSMakeRect(m.number * 1000, 0, 900, 900 - m.area), 60, 0, false, m.id}; }
 struct World {
   std::vector<Monitor> plugged{{"A", 1, 10}, {"B", 2, 10}};
   KnownScreens known{true};
   std::vector<ScreenAnswer> question; bool open = false, answered_since_notice = true;
   std::vector<std::pair<ScreenKey, ScreenDetails>> shown;
-  int direct = 0, open_questions = 0, most_open = 0, rebuilds_without_change = 0;
+  int direct = 0, lists = 0, open_questions = 0, most_open = 0, rebuilds_without_change = 0;
   void Build() {
-    shown.clear(); std::vector<ScreenKey> keys;
-    for (auto& m : plugged) { ScreenKey k = Key(m); const ScreenDetails* d = known.Find(k); ScreenDetails use; if (d) use = *d; else { direct++; use = Truth(m); known.Learn(k, use); } shown.push_back({k, use}); keys.push_back(k); }
-    const std::vector<ScreenKey> ever = known.EverListed();
-    if (!std::ranges::all_of(keys, [&](const ScreenKey& key) { return std::ranges::find(ever, key) != ever.end(); })) known.SetListed(keys);
+    NSMutableArray<NSScreen*>* now = [NSMutableArray new];
+    for (auto& m : plugged) {
+      NSScreen* screen = [NSScreen new];
+      const ScreenKey key = Key(m);
+      screen.deviceDescription = key.description; screen.frame = key.frame; screen.backingScaleFactor = key.scale; screen.area = m.area; screen.name = m.id;
+      [now addObject:screen];
+    }
+    NSScreen.screens = now;
+    direct_questions = 0;
+    std::vector<DisplayMac> displays = BuildKnownDisplays(known);
+    if (displays.empty()) {
+      lists++;
+      std::vector<ScreenKey> listed;
+      for (NSScreen* screen in now) { displays.push_back(BuildDisplayForScreen(screen, known)); listed.push_back(KeyForScreen(screen)); }
+      known.SetListed(listed);
+    }
+    direct += direct_questions;
+    shown.clear();
+    for (auto& display : displays) shown.push_back({display.key, display.details});
   }
   void Ask() { if (!known.Ask()) return; open = true; open_questions++; most_open = std::max(most_open, open_questions); question.clear(); for (auto& m : plugged) question.push_back({nil, Key(m), Truth(m)}); }
   void Notice() { Build(); Ask(); }
@@ -80,7 +122,7 @@ int main() {
     bad += !w.Right();
     w.direct = 0; w.Notice(); stuck += w.direct != 0;
   }
-  World quiet; quiet.Build(); quiet.direct = 0; for (int i = 0; i < 50; i++) { quiet.Notice(); quiet.plugged[0].area++; } int asked = quiet.direct;
+  World quiet; quiet.Build(); quiet.direct = quiet.lists = 0; for (int i = 0; i < 50; i++) { quiet.Notice(); quiet.plugged[0].area++; } int asked = quiet.direct;
   World busy; busy.Build(); busy.direct = 0; size_t most = 0; int forgotten = 0;
   for (int i = 0; i < 39; i++) {
     busy.plugged.push_back({"visitor", 10 + i, 10}); busy.Notice(); busy.Answer(false); forgotten += busy.direct != 1; busy.direct = 0;
@@ -92,7 +134,7 @@ int main() {
   desks.plugged.push_back({"C", 3, 10}); desks.Notice(); desks.Answer(false);
   desks.plugged.back() = second; desks.direct = 0; desks.Notice(); returned += desks.direct;
   World twins; twins.plugged = {{"X", 1, 10}, {"X (2)", 2, 10}}; twins.Build(); twins.plugged = {{"X", 2, 10}}; twins.Notice(); twins.Answer(false);
-  printf("%ld %ld %ld %ld %ld %ld %ld %ld %d %d %zu %d", total, bad, many, loops, spoiled, late, returned, stuck, asked, forgotten, most, !twins.Right());
+  printf("%ld %ld %ld %ld %ld %ld %ld %ld %d %d %zu %d %d", total, bad, many, loops, spoiled, late, returned, stuck, asked, forgotten, most, !twins.Right(), quiet.lists);
 }
 `;
 
@@ -195,7 +237,7 @@ const without = (from, to = "") => {
   assert.equal(screens.split(from).length, 2, from);
   return screens.replace(from, () => to);
 };
-const COUNTS = ["orders", "wrong at the end", "two questions at once", "endless questions", "right values spoiled by an answer", "wrong after giving up", "direct questions for a screen that came back", "still direct after an answer", "direct questions for known screens", "forgotten screens that are still connected", "screens remembered", "an old name for the twin that stays"];
+const COUNTS = ["orders", "wrong at the end", "two questions at once", "endless questions", "right values spoiled by an answer", "wrong after giving up", "direct questions for a screen that came back", "still direct after an answer", "direct questions for known screens", "forgotten screens that are still connected", "screens remembered", "an old name for the twin that stays", "times the list of displays was asked for with only known screens"];
 const broken = {
   "another monitor under an old number, or a new name": [without(" || fresh.name != known.name"), "wrong at the end"],
   "a notice during a question": [without("      ask_again_ = true;\n"), "wrong at the end"],
@@ -210,15 +252,17 @@ const broken = {
   "known screens at all": [without("if (!enabled_ || overdue_) {", "if (true) {"), "direct questions for known screens"],
 };
 
-test("every order of up to five screen events ends with the right values and never asks twice at once or on the main thread for a known screen", { skip: process.platform !== "darwin" }, async () => {
+test("every order of up to five screen events ends with the right values and never asks twice at once or on the main thread for a known screen", { skip: process.platform !== "darwin" && "macOS only" }, async () => {
   const [good, ...bad] = await Promise.all([run(program(screens)), ...Object.values(broken).map(([changed]) => run(program(changed)))]);
-  assert.deepEqual(good, [9 ** 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0], COUNTS.join(", "));
+  assert.deepEqual(good, [9 ** 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 0], COUNTS.join(", "));
   const endless = await run(program(without(" && unplugged.size() < kMostUnpluggedScreensKept")));
   assert.equal(endless[COUNTS.indexOf("screens remembered")], 41, "without the limit every unplugged screen would be kept");
+  const listing = await run(program(screens, building.replace("if (in_order.size() != screens.count) {", "if (true) {")));
+  assert.equal(listing[COUNTS.indexOf("times the list of displays was asked for with only known screens")], 50, "without the shortcut every change would ask for the list");
   Object.entries(broken).forEach(([protection, [, count]], index) => assert.ok(bad[index][COUNTS.indexOf(count)] > 0, `without "${protection}" there would be ${count}`));
 });
 
-test("ten seconds without an answer that counts, and macOS is asked directly", { skip: process.platform !== "darwin" }, async () => {
+test("ten seconds without an answer that counts, and macOS is asked directly", { skip: process.platform !== "darwin" && "macOS only" }, async () => {
   const changed = (from, to = "") => {
     assert.equal(waiting.split(from).length, 2, from);
     return run(clock(waiting.replace(from, () => to)));
@@ -233,6 +277,15 @@ test("ten seconds without an answer that counts, and macOS is asked directly", {
   assert.equal(unlimited[0], -1, "without the limit it would never ask directly");
   assert.notEqual(restarted[1], 10, "a repeated question must not restart the limit");
   assert.notDeepEqual(carried.slice(0, 4), good.slice(0, 4), "an answer must end the limit");
+});
+
+test("every display build starts from the known screens, and every notice asks the worker again", () => {
+  assert.match(after, /BuildDisplaysFromQuartz\(KnownScreens& known\) \{\n[^\n]*\n  if \(std::vector<DisplayMac> displays = BuildKnownDisplays\(known\);\n\s+!displays\.empty\(\)\) \{\n    return displays;/);
+  assert.match(after, /listed\.push_back\(KeyForScreen\(foundScreen->second\)\);[^]+?\n  known\.SetListed\(listed\);/);
+  assert.match(after, /OnNSScreensMayHaveChanged\(\);\n      AskAboutKnownScreens\(\);\n    \};/);
+  assert.match(after, /screen_mac->OnNSScreensMayHaveChanged\(\);\n    screen_mac->AskAboutKnownScreens\(\);/);
+  const asks = after.replace(whole("ScreenDetails AskAboutScreen("), "").split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
+  assert.doesNotMatch(asks, /\.visibleFrame|minimumRefreshInterval|maximumFramesPerSecond|localizedName|CGDisplayRotation\(|CGDisplayIsBuiltin\(/, "only one function asks these");
 });
 
 test("the questions that block the main thread from a worker never reach it", () => {

@@ -59,9 +59,11 @@ enum Outcome {
 
 impl ScreenRates {
     fn known(&self, id: CGDirectDisplayID) -> Option<ScreenRate> {
-        if self.overdue {
-            return None;
-        }
+        self.last_answer(id)
+            .filter(|rate| !self.overdue && rate.is_plausible())
+    }
+
+    fn last_answer(&self, id: CGDirectDisplayID) -> Option<ScreenRate> {
         self.known
             .iter()
             .find(|(known, _)| *known == id)
@@ -70,9 +72,7 @@ impl ScreenRates {
 
     fn learn(&mut self, id: CGDirectDisplayID, rate: ScreenRate) {
         self.known.retain(|(known, _)| *known != id);
-        if rate.is_plausible() {
-            self.known.push((id, rate));
-        }
+        self.known.push((id, rate));
     }
 
     fn drop_oldest_unplugged(&mut self, connected: &[CGDirectDisplayID]) {
@@ -118,7 +118,7 @@ impl ScreenRates {
         self.waiting = false;
         let mut outcome = Outcome::Unchanged;
         for (id, rate) in answers {
-            if self.known(*id).is_some_and(|known| known != *rate) {
+            if self.last_answer(*id).is_some_and(|last| last != *rate) {
                 self.learn(*id, *rate);
                 outcome = Outcome::Changed;
             }
@@ -328,6 +328,23 @@ mod tests {
             mac.read();
             assert_eq!(mac.rates.known(SCREEN), Some(rate(mac.hertz)));
         }
+    }
+
+    #[test]
+    fn the_first_usable_rate_of_a_screen_that_gave_none_is_reported() {
+        let mut rates = ScreenRates::default();
+        rates.learn(SCREEN, ScreenRate::default());
+        assert_eq!(rates.known(SCREEN), None);
+        rates.begin();
+        assert_eq!(
+            rates.finish(&[(SCREEN, ScreenRate::default())]),
+            Outcome::Unchanged
+        );
+        rates.begin();
+        assert_eq!(rates.finish(&[(SCREEN, rate(60))]), Outcome::Changed);
+        assert_eq!(rates.known(SCREEN), Some(rate(60)));
+        rates.begin();
+        assert_eq!(rates.finish(&[(SCREEN + 1, rate(60))]), Outcome::Unchanged);
     }
 
     #[test]

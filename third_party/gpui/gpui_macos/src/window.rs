@@ -2644,7 +2644,7 @@ impl MacWindow {
     }
 
     pub fn trim_memory_all() {
-        for window_state in normal_window_states() {
+        for window_state in app_window_states(normal_window_state) {
             let Some(mut lock) = window_state.try_lock() else {
                 continue;
             };
@@ -4711,7 +4711,9 @@ unsafe fn window_state_of(window: *mut AnyObject) -> Option<Rc<Mutex<MacWindowSt
     }
 }
 
-fn normal_window_states() -> Vec<Rc<Mutex<MacWindowState>>> {
+fn app_window_states(
+    state_of: unsafe fn(*mut AnyObject) -> Option<Rc<Mutex<MacWindowState>>>,
+) -> Vec<Rc<Mutex<MacWindowState>>> {
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         if app.is_null() {
@@ -4725,14 +4727,14 @@ fn normal_window_states() -> Vec<Rc<Mutex<MacWindowState>>> {
         (0..count)
             .filter_map(|index| {
                 let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
-                normal_window_state(window)
+                state_of(window)
             })
             .collect()
     }
 }
 
 pub(crate) fn push_refresh_intervals() {
-    for window_state in normal_window_states() {
+    for window_state in app_window_states(window_or_panel_state) {
         let Some(lock) = window_state.try_lock() else {
             continue;
         };
@@ -4740,6 +4742,16 @@ pub(crate) fn push_refresh_intervals() {
             && (metal_frames.is_attached() || metal_frames.is_in_gesture_mode())
         {
             metal_frames.set_refresh_interval(gesture_present::refresh_interval(&lock));
+        }
+    }
+}
+
+unsafe fn window_or_panel_state(window: *mut AnyObject) -> Option<Rc<Mutex<MacWindowState>>> {
+    unsafe {
+        if !window.is_null() && msg_send![window, isKindOfClass: PANEL_CLASS] {
+            window_state_if_set(&*window)
+        } else {
+            normal_window_state(window)
         }
     }
 }
