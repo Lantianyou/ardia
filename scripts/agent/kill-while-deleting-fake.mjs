@@ -10,6 +10,11 @@ const data = process.env.ARDIA_DATA_DIR;
 const chromium = join(data, "Chromium");
 const file = join(data, "session.json");
 const state = JSON.parse(readFileSync(file, "utf8"));
+const deletionAsked = join(data, "deletion-asked");
+if (existsSync(deletionAsked)) {
+  if (faults.includes("loses-history") && state.profiles.gone) rmSync(join(chromium, "Profile gone", "History"), { force: true });
+  if (faults.includes("loses-container") && state.profiles.guest) state.profiles.guest.containers = [];
+}
 const tabs = [];
 let open = 1;
 let saves = 0;
@@ -30,6 +35,7 @@ async function save() {
   renameSync(staged, file);
 }
 async function removeFolder(folder) {
+  if (!existsSync(folder)) return;
   for (const one of readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.parentPath.endsWith("Made up"))) {
     rmSync(join(one.parentPath, one.name), { recursive: true, force: true });
     await wait(5);
@@ -50,6 +56,7 @@ async function removeNoted() {
   }
 }
 async function remove(id) {
+  writeFileSync(deletionAsked, "");
   writeFileSync(join(data, "dialog.json"), "{}");
   if (readFileSync(join(data, "dialog.json.pick"), "utf8") !== "confirm") return { deleted: false };
   const { dataId, containers } = state.profiles[id];

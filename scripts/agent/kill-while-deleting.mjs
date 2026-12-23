@@ -7,13 +7,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
-import { Ardia, Case, addFiles, changedFiles, cookieFolder, cookies, copyCase, countFiles, files, inOwnThread, mentions, stamp, stopAll, sums, until, visits, wait } from "./kill-while-deleting-lib.mjs";
+import { Ardia, Case, LONGEST_SOCKET_PATH, addFiles, changedFiles, cookieFolder, cookies, copyCase, countFiles, files, inOwnThread, mentions, socketOf, stamp, stopAll, sums, until, visits, wait, whyNotSafe } from "./kill-while-deleting-lib.mjs";
 
 const USAGE = `usage: node scripts/agent/kill-while-deleting.mjs --app PATH [--jobs N] [--only TEXT] [--report FILE] [--keep]
 
 Deletes made-up profiles in the real Ardia, kills Ardia with SIGKILL on the way, starts it again and looks at what is left.
 PATH is Ardia.app on a Mac, or the ardia binary of an unpacked Linux build (under xvfb-run and scripts/linux/keyring-session
-when there is no desktop). A build signed for distribution refuses the test hook that answers the question.
+when there is no desktop). An old Linux build that ignores the throwaway folder is refused before it starts. A build signed for distribution refuses the test hook that answers the question.
 
 Everything happens in a throwaway folder in the home folder. Ardia runs hidden, and no real profile is read or written.
 
@@ -86,7 +86,7 @@ const PAGES = [
 ];
 
 async function prepare(app, root) {
-  const home = new Case(join(root, "prepared"));
+  const home = new Case(join(root, "p"));
   writeFileSync(join(home.data, "session.json"), JSON.stringify(SESSION));
   const server = createServer((request, response) => {
     const made = PAGES.find(({ page }) => request.url === `/${page}`);
@@ -133,11 +133,11 @@ export function landed({ named, noted, staged, whole }) {
   return whole ? "after the save" : "while the data went";
 }
 
-async function attempt({ app, prepared, folders, root, scenario, name, number }) {
+async function attempt({ app, prepared, folders, root, scenario, name, number, folder, keep }) {
   const point = POINTS.find((one) => one.name === name);
   const { id, names, cookies: own } = SCENARIOS[scenario];
   const label = `${scenario} ${point.name}${number ? ` try ${number + 1}` : ""}`;
-  const home = copyCase(prepared, join(root, label.replaceAll(/[^a-z0-9]+/g, "-")));
+  const home = copyCase(prepared, join(root, folder));
   const log = join(home.root, "ardia.log");
   const problems = [];
   const expect = (good, problem) => { if (!good) problems.push(problem); };
@@ -146,7 +146,7 @@ async function attempt({ app, prepared, folders, root, scenario, name, number })
   const madeUp = join(mine, "Made up");
   const extra = point.many && scenario === "own" ? FOLDERS * EACH : 0;
   if (extra) addFiles(madeUp, FOLDERS, EACH);
-  const before = { near: sums(near), mine: sums(mine), visits: visits(near, home.root) };
+  const before = { near: sums(near), mine: sums(mine), visits: visits(near, home.root), own: visits(mine, home.root), saved: home.session().profiles[id] };
   const container = scenario === "shared" ? cookieFolder(near, "guest_box", home.root) : null;
   const held = () => cookies(mine, home.root).filter((name) => own.includes(name));
 
@@ -200,6 +200,11 @@ async function attempt({ app, prepared, folders, root, scenario, name, number })
   if (after.named) {
     expect(session.profiles[id], `${id} was whole after the kill and is gone now`);
     expect(left.length === own.length, `${id} came back without its data`);
+    const again = visits(mine, home.root);
+    expect(before.own.every((url) => again.includes(url)), `${id} came back without its history`);
+    const boxes = (one) => (one?.containers ?? []).map((container) => container.id).sort().join();
+    expect(boxes(session.profiles[id]) === boxes(before.saved), `${id} came back without its container`);
+    expect((session.profiles[id]?.dataId ?? id) === (before.saved.dataId ?? id), `${id} came back with other data`);
   } else {
     expect(!session.profiles[id], `${id} is saved again`);
     expect(!session.profileDataToDelete?.length, "the deletion is still noted");
@@ -221,7 +226,8 @@ async function attempt({ app, prepared, folders, root, scenario, name, number })
     case: label, scenario, point: point.name, killed: landed(after), outcome: after.named ? "whole" : "deleted", problems,
     ...(after.unreached ? { unreached: after.unreached } : {}), ...(!after.named && named.length ? { olderCopies: named.filter((file) => OLDER_COPY.test(file)) } : {}),
   };
-  if (problems.length === 0) rmSync(home.root, { recursive: true, force: true });
+  if (problems.length) problems.push(`its folder: ${home.root}`);
+  else if (!keep) rmSync(home.root, { recursive: true, force: true });
   return result;
 }
 
@@ -236,6 +242,12 @@ async function run({ app, jobs, only, report, keep }) {
   const started = Date.now();
   const cases = Object.keys(SCENARIOS).flatMap((scenario) => POINTS.map((point) => ({ scenario, point }))).filter(({ scenario, point }) => `${scenario} ${point.name}`.includes(only));
   if (!cases.length) throw new Error(`no case is called ${only}`);
+  const longest = socketOf(join(root, "c999"));
+  if (Buffer.byteLength(longest) > LONGEST_SOCKET_PATH) {
+    rmSync(root, { recursive: true, force: true });
+    throw new Error(`the home folder's path is too long for Ardia's control socket: ${longest}`);
+  }
+  let attempts = 0;
   const results = [];
   let status = 1;
   try {
@@ -246,7 +258,7 @@ async function run({ app, jobs, only, report, keep }) {
       for (let next = waiting.shift(); next; next = waiting.shift()) {
         const { scenario, point } = next;
         for (let number = 0; number < (point.tries ?? 1); number += 1) {
-          const result = await inOwnThread(self, { app, prepared: prepared.home.root, folders: prepared.folders, root, scenario, name: point.name, number })
+          const result = await inOwnThread(self, { app, prepared: prepared.home.root, folders: prepared.folders, root, scenario, name: point.name, number, folder: `c${attempts += 1}`, keep })
             .catch((problem) => ({ case: `${scenario} ${point.name}`, scenario, point: point.name, killed: "unknown", outcome: "stopped", problems: [problem.stack] }));
           results.push(result);
           console.log(`${result.problems.length ? "FAIL" : "PASS"}  ${result.case}: killed ${result.killed}, ${result.outcome}${result.unreached ? ` (${result.unreached})` : ""}`);
@@ -288,6 +300,11 @@ async function main() {
   const jobs = Number(values.jobs);
   if (!values.app || !existsSync(values.app) || !Number.isInteger(jobs) || jobs < 1 || process.platform === "win32") {
     console.error(USAGE);
+    return 64;
+  }
+  const refused = whyNotSafe(values.app);
+  if (refused) {
+    console.error(`Nothing was started: ${refused}.`);
     return 64;
   }
   for (const [name, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(name, () => { stopAll(); process.exit(code); });

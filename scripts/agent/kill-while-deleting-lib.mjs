@@ -1,8 +1,8 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker, parentPort } from "node:worker_threads";
 
@@ -84,6 +84,25 @@ export function binaryOf(app) {
   return join(app, "Contents", "MacOS", execFileSync("plutil", ["-extract", "CFBundleExecutable", "raw", plist], { encoding: "utf8" }).trim());
 }
 
+export function whyNotSafe(app, platform = process.platform) {
+  if (platform === "darwin") return null;
+  const beside = dirname(realpathSync(app));
+  const runtime = [beside, join(beside, "..", "lib", "ardia")].find((folder) => existsSync(join(folder, "libardia_app.so")) || existsSync(join(folder, "ardia-ui")));
+  if (!runtime || !existsSync(join(runtime, "libardia_app.so"))) return `${app} has no libardia_app.so beside it, so it may be an old build that ignores the throwaway folder and opens the real profile`;
+  return existsSync(join(runtime, "ardia-ui")) ? `${app} comes with ardia-ui, an old build that ignores the throwaway folder and opens the real profile` : null;
+}
+
+export const LONGEST_SOCKET_PATH = 100;
+export const socketOf = (root) => join(root, "config", "ardia", "ArdiaControl.sock");
+
+export function launchEnv(home, inherited = process.env, platform = process.platform) {
+  const clean = Object.fromEntries(Object.entries(inherited).filter(([name]) => !name.startsWith("ARDIA_") && !name.startsWith("CHROME_")));
+  return {
+    ...clean, ARDIA_DATA_DIR: home.data, ARDIA_BACKGROUND: "1", ARDIA_TEST: "keychain=file,appDialog", RUST_LOG: "info",
+    ...(platform === "darwin" ? {} : { HOME: home.root, XDG_CONFIG_HOME: join(home.root, "config"), XDG_CACHE_HOME: join(home.root, "cache"), XDG_DATA_HOME: join(home.root, "share"), XDG_SESSION_TYPE: "x11" }),
+  };
+}
+
 const running = new Set();
 const note = (pid, alive) => {
   if (alive) running.add(pid);
@@ -106,10 +125,9 @@ const signal = (pid) => { try { process.kill(pid, "SIGKILL"); } catch {} };
 
 export class Ardia {
   static async start(app, home, log) {
-    const env = {
-      ...process.env, ARDIA_DATA_DIR: home.data, ARDIA_BACKGROUND: "1", ARDIA_TEST: "keychain=file,appDialog", RUST_LOG: "info",
-      ...(process.platform === "darwin" ? {} : { XDG_CONFIG_HOME: join(home.root, "config"), XDG_CACHE_HOME: join(home.root, "cache"), XDG_SESSION_TYPE: "x11" }),
-    };
+    const refused = whyNotSafe(app);
+    if (refused) throw new Error(refused);
+    const env = launchEnv(home);
     const flags = ["--no-onboarding", process.platform === "darwin" ? "--disable-features=MediaRouter" : "--ozone-platform=x11"];
     const output = openSync(log, "a");
     const child = spawn(binaryOf(app), flags, { env, detached: true, stdio: ["ignore", output, output] });
@@ -130,7 +148,7 @@ export class Ardia {
     child.once("exit", () => { this.ended = true; if (child.pid) note(child.pid, false); });
   }
   async connect() {
-    const path = join(this.home.data, "ArdiaControl.sock");
+    const path = socketOf(this.home.root);
     this.socket = await until(() => {
       if (this.ended) throw new Error(`Ardia ended before it could be asked anything${this.problem ? `: ${this.problem.message}` : ""}`);
       return new Promise((done) => {
