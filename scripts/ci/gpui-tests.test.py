@@ -18,6 +18,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import scratch_git  # noqa: E402, F401
+
 spec = importlib.util.spec_from_file_location("gpui_tests", Path(__file__).with_name("gpui-tests.py"))
 gpui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gpui)
@@ -423,6 +426,35 @@ class CoverageTest(unittest.TestCase):
             gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=lambda job: order.append(job.names) or set())
         self.assertEqual(order[:len(outliers)], [[n] for n in sorted(outliers, key=outliers.get, reverse=True)])
         self.assertCountEqual([n for chunk in order[len(outliers):] for n in chunk], ordinary)
+
+    def test_macos_isolates_and_prioritizes_slow_gpui_apple_and_kept_panels_tests(self):
+        hidden = "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome"
+        kept = "macos::kept_panels::a_save_panel_still_answers_when_its_window_closes"
+        other_probe = "macos::code_range::armed_panels_never_symbolicate_the_main_thread_stack"
+        apple_names = [f"fast_{i}" for i in range(44)] + [hidden]
+        engine_names = [other_probe, kept]
+        standard = [
+            ("gpui_apple", "gpui_apple", ("lib",), Path("gpui_apple"), self.reports),
+            ("ardia-engine", "integration", ("test",), Path("integration"), self.reports),
+        ]
+        listings = {"integration": engine_names, "gpui_apple": apple_names}
+        with patch.object(
+            gpui,
+            "list_libtests",
+            side_effect=lambda exe, _dir, *, ignored=False, **_kw: [] if ignored else listings[exe.name],
+        ):
+            jobs, expected, _ = gpui.macos_libtest_jobs(standard, ["ardia-engine", "gpui_apple"])
+        self.assertEqual(len(expected), len(apple_names) + len(engine_names))
+        by_names = {tuple(job.names): job for job in jobs}
+        self.assertIn((hidden,), by_names)
+        self.assertEqual(by_names[(hidden,)].weight, 1200)
+        self.assertEqual(by_names[(kept,)].weight, 1200)
+        self.assertEqual(by_names[(other_probe,)].weight, 55)
+        self.assertFalse(gpui.can_overlap_attached(by_names[(hidden,)], ("lib",)))
+        queue = gpui.LibtestQueue(1)
+        queue.add(jobs)
+        first_two = {tuple(queue.take().names), tuple(queue.take().names)}
+        self.assertEqual(first_two, {(hidden,), (kept,)})
 
     def test_macos_empty_focus_never_falls_back_to_workspace_tests(self):
         with patch.object(gpui, "build_all_tests", return_value=({}, [])) as build, \
@@ -1720,6 +1752,43 @@ class RunnerTest(unittest.TestCase):
             linux_jobs, _, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
         self.assertEqual(len(linux_jobs), 1)
         self.assertEqual(linux_jobs[0].weight, 4)
+
+    def test_linux_shard_initial_loads_keep_heavy_singletons_off_the_harness_shard(self):
+        self.assertEqual(set(gpui.LINUX_HARNESS_WEIGHTS), set(gpui.LINUX_HARNESSES))
+        self.assertEqual(gpui.linux_shard_initial_loads(gpui.LINUX_HARNESSES, 1), [0])
+        self.assertEqual(gpui.linux_shard_initial_loads([], 8), [0] * 8)
+        self.assertEqual(
+            gpui.linux_shard_initial_loads(gpui.LINUX_HARNESSES, 8),
+            [0, 0, 0, 0, 0, 0, 0, gpui.LINUX_HARNESS_WEIGHTS[gpui.GOLDEN_IMAGES]],
+        )
+        non_visual = [pair for pair in gpui.LINUX_HARNESSES if pair != gpui.GOLDEN_IMAGES]
+        self.assertEqual(
+            gpui.linux_shard_initial_loads(non_visual, 4),
+            [0, 0, 0, gpui.LINUX_HARNESS_WEIGHTS[non_visual[0]]],
+        )
+        standard = [("ardia-sync", "stateright_adapters", ("test",), Path("stateright"), self.scratch)]
+        pinned = "stateright_adapters::model::pinned_peers"
+        names = [pinned, *(f"ordinary{i}" for i in range(24000))]
+        with patch.object(gpui, "list_libtests", side_effect=[[], names]):
+            jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-sync"])
+        initial = gpui.linux_shard_initial_loads(gpui.LINUX_HARNESSES, 8)
+        shards = [gpui.shard_libtest_jobs(jobs, i, 8, initial_loads=initial) for i in range(1, 9)]
+        pinned_shard = next(i for i, shard in enumerate(shards) if any(job.names == [pinned] for job in shard))
+        self.assertNotEqual(pinned_shard, 7)
+        last_weight = sum(job.weight for job in shards[7])
+        other_min = min(sum(job.weight for job in shard) for shard in shards[:7])
+        self.assertGreater(last_weight, 0)
+        self.assertLess(last_weight, other_min - 1800)
+        self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
+        tiny_standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.scratch)]
+        with patch.object(gpui, "list_libtests", side_effect=[[], ["a", "b"]]):
+            tiny_jobs, tiny_expected, _ = gpui.linux_libtest_jobs(tiny_standard, ["ardia-app"])
+        tiny_shards = [
+            gpui.shard_libtest_jobs(tiny_jobs, i, 2, initial_loads=gpui.linux_shard_initial_loads([gpui.GOLDEN_IMAGES], 2))
+            for i in (1, 2)
+        ]
+        self.assertEqual(tiny_shards[1], [])
+        self.assertCountEqual([job.identity(n) for shard in tiny_shards for job in shard for n in job.names], tiny_expected)
 
     def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
         jobs = [gpui.LibtestJob("p", "t", Path("x.exe"), self.scratch, [name]) for name in ("a", "b", "c")]
@@ -4851,7 +4920,7 @@ class ScopeTest(unittest.TestCase):
         crate = "crates/ardia-app-host"
         harness = f"{crate}/tests/fake_engine"
         adapters = {f"{harness}/{os}.rs": {os} for os in ("linux", "windows")}
-        paths = [f"{harness}/main.rs", f"{harness}/hosted.rs", f"{harness}/unsupported.rs", *adapters]
+        paths = [f"{harness}/main.rs", f"{harness}/hosted.rs", f"{harness}/first_start.rs", f"{harness}/unsupported.rs", *adapters]
         sources = {path: (gpui.REPO / path).read_text() for path in paths}
         reached = self.planner.module_allowed_os("HEAD", crate, paths, self.planner.brace_end, contents=sources)
         for path, expected in adapters.items():
