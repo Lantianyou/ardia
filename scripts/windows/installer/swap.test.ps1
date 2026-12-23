@@ -6,6 +6,9 @@ $windows = Split-Path -Parent $PSScriptRoot
 $folder = Join-Path $env:LOCALAPPDATA "Programs\Ardia"
 $staging = Join-Path $folder "Ardia.update"
 $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{47A92F18-32B0-4548-A1EF-72C217FE1836}_is1"
+foreach ($item in "Ardia", "Ardia WebUI") {
+  if ((Get-Item -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).Property -contains $item) { throw "the login item '$item' exists, and the uninstaller in this test could remove it" }
+}
 if ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath $entry)) { throw "Ardia is already installed for this user" }
 
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("ardia-swap-" + [guid]::NewGuid().ToString("N"))
@@ -69,15 +72,18 @@ function Assert-Equal($found, $expected, [string]$what) {
 }
 
 function Start-Holder([string]$name, [string]$starts, [int]$seconds) {
-  $path = Join-Path $folder $name
+  Remove-Item -LiteralPath (Join-Path $scratch "holding.txt") -ErrorAction SilentlyContinue
+  $path = (Join-Path $folder $name).Replace("'", "''")
+  $noted = (Join-Path $scratch "holding.txt").Replace("'", "''")
+  $begins = (Join-Path $staging "swap.txt").Replace("'", "''")
   $code = @"
 `$until = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt `$until) {
   try {
     if ('$starts' -eq 'new' -and -not [IO.File]::ReadAllText('$path').StartsWith('new')) { continue }
     `$held = [IO.File]::Open('$path', 'Open', 'Read', 'Read')
-    [IO.File]::WriteAllText('$scratch\holding.txt', 'yes')
-    while ('$starts' -eq 'swap' -and -not (Test-Path -LiteralPath '$staging\swap.txt') -and (Get-Date) -lt `$until) { Start-Sleep -Milliseconds 20 }
+    [IO.File]::WriteAllText('$noted', 'yes')
+    while ('$starts' -eq 'swap' -and -not (Test-Path -LiteralPath '$begins') -and (Get-Date) -lt `$until) { Start-Sleep -Milliseconds 20 }
     Start-Sleep -Seconds $seconds
     `$held.Dispose()
     exit 0
@@ -138,9 +144,13 @@ end;
   $dies = $script.Replace($step, "      begin`r`n$step;`r`n        if Replaced = 3 then ExitProcess(9);`r`n      end").Replace("function RelaunchAsked: Boolean;", "procedure ExitProcess(Code: Cardinal);`r`n  external 'ExitProcess@kernel32.dll stdcall';`r`n`r`nfunction RelaunchAsked: Boolean;")
   $killed = New-Setup "killed" $after $dies
 
-  $back = "IntToStr(I), 30) then Continue;"
+  $back = "IntToStr(I), Deadline) then Continue;"
   if ($script.Split($back).Count -ne 2) { throw "Ardia.iss doesn't put the old files back exactly once" }
-  $killedBack = New-Setup "killed-back" $after ($script.Replace($back, "IntToStr(I), 30) then begin if Names[I] = 'chrome.dll' then ExitProcess(9); Continue; end;").Replace("function RelaunchAsked: Boolean;", "procedure ExitProcess(Code: Cardinal);`r`n  external 'ExitProcess@kernel32.dll stdcall';`r`n`r`nfunction RelaunchAsked: Boolean;"))
+  $killedBack = New-Setup "killed-back" $after ($script.Replace($back, "IntToStr(I), Deadline) then begin if Names[I] = 'chrome.dll' then ExitProcess(9); Continue; end;").Replace("function RelaunchAsked: Boolean;", "procedure ExitProcess(Code: Cardinal);`r`n  external 'ExitProcess@kernel32.dll stdcall';`r`n`r`nfunction RelaunchAsked: Boolean;"))
+
+  $keeps = "    OldKept := KeepOldFiles(Names);"
+  if ($script.Split($keeps).Count -ne 2) { throw "Ardia.iss doesn't keep the old files exactly once" }
+  $unkept = New-Setup "unkept" $after $script.Replace($keeps, "    OldKept := KeepOldFiles(Names) and (Names.Count < 0);")
 
   Assert-Equal (Invoke-Setup $needy) 7 "a first install without enough space"
   $said = [System.IO.File]::ReadAllText($log)
@@ -194,12 +204,12 @@ end;
   Reset-ToOld
   $null = Invoke-Setup $killed
   [System.IO.File]::WriteAllText((Join-Path $staging "swap.txt"), "..\outside.txt`r`nchrome.dll`r`n")
+  Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after a damaged list"
+  Assert-Same $was "a setup that can't install after a damaged list"
   Assert-Equal (Invoke-Setup $new) 0 "the update after a damaged list"
-  Remove-Item -LiteralPath (Join-Path $folder "Resources\gone.txt") -ErrorAction SilentlyContinue
   Assert-Same $wanted "the update after a damaged list"
   Reset-ToOld
   foreach ($name in "ArdiaApp.dll", "chrome.dll", "resources.pak") {
-    Remove-Item -LiteralPath (Join-Path $scratch "holding.txt") -ErrorAction SilentlyContinue
     $holder = Start-Holder $name "swap" 2
     $deadline = (Get-Date).AddSeconds(30)
     while (-not (Test-Path -LiteralPath (Join-Path $scratch "holding.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
@@ -212,12 +222,27 @@ end;
   }
   Write-Host "swap: a file held for 2 seconds only delays the update"
 
+  Assert-Equal (Invoke-Setup $unkept "/NOCLOSEAPPLICATIONS", "/relaunch=1") 5 "an update that can't keep the old files"
+  Assert-Same $was "an update that can't keep the old files"
+  Assert-Equal ([System.IO.File]::ReadAllText("$unkept.blocked")) "-1" "the note of an update that can't keep the old files"
+  Write-Host "swap: an update that can't keep the old files changes nothing and names the disk, not a running Ardia"
+
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
   $holder = Start-Holder "ArdiaApp.dll" "new" 10
   try { $code = Invoke-Setup $new } finally { $held.Dispose() }
   Assert-Equal $code 5 "an update that has to go back while ArdiaApp.dll is held"
   Assert-Same $was "an update that has to go back while ArdiaApp.dll is held"
+  if (-not (Get-Said).Contains("ArdiaApp.dll was in use for a moment")) { throw "ArdiaApp.dll wasn't held on the way back" }
   $holder.WaitForExit()
+  Assert-Equal $holder.ExitCode 0 "the program that holds the new ArdiaApp.dll"
+
+  $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
+  $holder = Start-Holder "locales\added.pak" "new" 10
+  try { $code = Invoke-Setup $new } finally { $held.Dispose() }
+  Assert-Equal $code 5 "an update that has to go back while a new file is held"
+  Assert-Same $was "an update that has to go back while a new file is held"
+  $holder.WaitForExit()
+  Assert-Equal $holder.ExitCode 0 "the program that holds the new file"
 
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
   try { $code = Invoke-Setup $killedBack } finally { $held.Dispose() }

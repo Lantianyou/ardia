@@ -79,11 +79,11 @@ section (`CreateFileMappingW` with `SEC_IMAGE`), which runs no code. If that fai
 siblings), nothing is changed, and an update starts the installed Ardia again unless Windows is shutting down. Files setup can't
 unpack stop it the same way; any other error lets the install go on.
 An update goes in completely or not at all: setup unpacks the new version into `Ardia.update\new` in Ardia's folder, writes the
-files that differ into `Ardia.update\swap.txt`, keeps the old ones as hard links in `Ardia.update\old`, and only then renames the
+libraries and the files that differ into `Ardia.update\swap.txt`, keeps the old ones as hard links in `Ardia.update\old` (new names in `added`), and only then renames the
 new ones into place, `ArdiaApp.dll` and `chrome.dll` first and `Ardia.build.json` last, so an update that didn't go through is
 offered again. It tries for 5 s to replace a file in use. Once both libraries are in place it moves other files in use aside, because
 an Ardia opened in that moment would start new pages with the other engine if setup went back. If it can't go on, it puts
-the old files back and ends with an error. A setup killed during the swap is undone by the next one, not yet by Ardia
+the old files back for up to 60 s and ends with an error. A setup killed during the swap is undone by the next one, not yet by Ardia
 itself (#14753). Inno Setup only knows the files under `Ardia.update`, so `make-installer.ps1` writes the uninstaller's list of
 the real ones (`Write-UninstallList`). A refused swap ends a silent setup through an exception in the next file's folder: an `Abort` in
 `AfterInstall` is caught by Inno Setup, which then reports success.
