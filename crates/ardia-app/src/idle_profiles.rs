@@ -2071,10 +2071,32 @@ mod tests {
                 });
             pump_app(&app);
             let work_ep = app.engine_profile(&p_work).unwrap();
+            let link_ep = app.resolve_profile(&p_office).unwrap();
+            assert_ne!(work_ep, link_ep);
             delete_profiles(&app, vec![p_work, p_upper]);
             assert!(engine.profile_info(work_ep).is_ok());
+            engine.take_calls();
             delete_profiles(&app, vec![p_office]);
             assert!(engine.profile_info(work_ep).is_err());
+            assert!(engine.profile_info(link_ep).is_err());
+            let asked: Vec<_> = engine
+                .take_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    ardia_engine::mock::MockCall::Service { name, args, .. }
+                        if name == DELETE_PROFILE_DATA =>
+                    {
+                        Some(args["folder"].as_str().unwrap().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(asked.iter().any(|folder| folder == "Profile work"));
+            assert!(!asked.iter().any(|folder| folder == "Profile Office"));
+            pump_parked(&app);
+            let snap = app.store().snapshot();
+            let mut toasts = snap.windows.values().flat_map(|w| w.chrome.toasts.iter());
+            assert!(!toasts.any(|toast| toast.message.contains("“Office”")));
         }
         let _ = std::fs::remove_dir_all(&dir);
 
