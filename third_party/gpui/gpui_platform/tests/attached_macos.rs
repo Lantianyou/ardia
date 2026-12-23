@@ -521,6 +521,7 @@ mod macos {
 
     fn drawn(window: &dyn PlatformWindow, scene: &Scene) -> bool {
         gpui_macos::wait_for_drawable(window).expect("a drawable to draw into");
+        gpui_macos::wait_for_group_drawables(window, scene).expect("a drawable for each group");
         window.draw(scene)
     }
 
@@ -2661,15 +2662,20 @@ mod macos {
             return;
         }
         let wake = window.frame_waker().unwrap();
-        window.on_request_frame(Box::new(move |options| {
-            if options.target_presented_at.is_none() {
-                wake();
+        let seen_attached = Rc::new(Cell::new(false));
+        window.on_request_frame(Box::new({
+            let seen_attached = seen_attached.clone();
+            move |options| {
+                if !seen_attached.get() || options.target_presented_at.is_none() {
+                    wake();
+                }
             }
         }));
         window.schedule_frame();
         assert!(run_main_queue_until(
             || window.debug_state()["frame_source"]["attached"] == true
         ));
+        seen_attached.set(true);
     }
 
     fn hosted_window_will_close_stops_display_link_immediately() {
@@ -5804,6 +5810,8 @@ mod macos {
                 } else {
                     settled()
                 };
+                gpui_macos::wait_for_group_drawables(&*window, &scene)
+                    .expect("a drawable for the fade");
                 window.draw(&scene);
                 if options.target_presented_at.is_some() {
                     link_frames.set(link_frames.get() + 1);
@@ -5883,6 +5891,8 @@ mod macos {
                 if chrome {
                     scene.traffic_lights = Some((point(px(30.), px(26.)), 1.));
                 }
+                gpui_macos::wait_for_group_drawables(&*window, &scene)
+                    .expect("a drawable for the material");
                 let drew = window.draw(&scene);
                 let state = window.debug_state();
                 assert_eq!(state["composited_groups"]["frames"], u64::from(composited));
@@ -5907,7 +5917,11 @@ mod macos {
             return;
         }
         assert_eq!(onset.get(), Some((true, true, true, true)));
-        assert!(run_main_queue_until(|| in_gesture_mode(&*window)));
+        assert!(
+            run_main_queue_until(|| window.debug_state()["frame_source"]["gesture_entries"] == 1),
+            "the material's onset hands the window to gesture mode: {}",
+            window.debug_state()
+        );
         assert_eq!(
             window.debug_state()["renderer"]["commit_request_pending"],
             false

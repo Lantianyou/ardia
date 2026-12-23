@@ -106,6 +106,15 @@ pub fn wait_for_drawable(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()
 
 #[doc(hidden)]
 #[cfg(feature = "test-support")]
+pub fn wait_for_group_drawables(
+    window: &dyn gpui::PlatformWindow,
+    scene: &gpui::Scene,
+) -> anyhow::Result<()> {
+    window::wait_for_group_drawables(window, scene)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub fn wait_for_last_frame(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
     window::wait_for_last_frame(window)
 }

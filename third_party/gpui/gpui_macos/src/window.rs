@@ -4798,8 +4798,34 @@ pub(crate) fn frame_fallback_served(window: &dyn PlatformWindow) -> Result<u32> 
 }
 
 #[cfg(feature = "test-support")]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(feature = "test-support")]
+pub(crate) fn wait_for_group_drawables(
+    window: &dyn PlatformWindow,
+    scene: &gpui::Scene,
+) -> Result<()> {
+    let groups = scene.composited_groups();
+    let state = test_window_state(window)?;
+    let state = state.lock();
+    if !groups.is_empty()
+        && !state.drawable_parking.is_parked()
+        && !state.renderer.records_frames()
+        && let Some(main) = state.renderer.layer()
+    {
+        let give_up = std::time::Instant::now() + HANG_GUARD;
+        anyhow::ensure!(
+            state
+                .composited_groups
+                .wait_for_fetches(&groups, main, give_up),
+            "a group's layer gave no drawable"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-support")]
 pub(crate) fn wait_for_drawable(window: &dyn PlatformWindow) -> Result<()> {
-    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
     let state = test_window_state(window)?;
     let state = state.lock();
     let frame_drawable::Fetch::Layer(layer) = frame_drawable::layer_to_fetch(&state) else {

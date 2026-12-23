@@ -291,13 +291,18 @@ test("macOS attached tests wait for a drawable before asserting a draw, and wait
       /assert!\(\s*[a-z_]+\.draw\(/,
       `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
     );
+    assert.doesNotMatch(
+      fns.map((fn) => fn.body).join("\n"),
+      /run_main_queue_until\(\s*\|\|\s*(?:in_gesture_mode\(|[^;]*?\["gesture_mode"\]\s*==\s*true)/,
+      `${path}: wait for gesture_entries; an idle window can enter and leave gesture mode within one turn of the run loop, so a poll for it can miss both`,
+    );
   }
   const text = withoutComments(read(attached));
   const until = text.match(/fn run_main_queue_until\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
   assert.match(until, /HANG_GUARD/, `${attached}: run_main_queue_until waits for its event behind a hang guard`);
   assert.doesNotMatch(until, /for _ in 0\.\./, `${attached}: run_main_queue_until has no fixed number of turns`);
   const drawn = text.match(/fn drawn\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
-  assert.match(drawn, /wait_for_drawable\(window\)[\s\S]*window\.draw\(scene\)/, `${attached}: drawn() waits for the drawable, then draws`);
+  assert.match(drawn, /wait_for_drawable\(window\)[\s\S]*wait_for_group_drawables\(window, scene\)[\s\S]*window\.draw\(scene\)/, `${attached}: drawn() waits for the window's drawable and each group's, then draws`);
 });
 
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {

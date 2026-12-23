@@ -343,6 +343,7 @@ fn tick_delay(until: f64, interval: f64) -> f64 {
 #[derive(Default)]
 struct GestureFrames {
     presenter: RefCell<GesturePresenter>,
+    entries: Cell<u64>,
     wanted: Cell<bool>,
     tick_at: Cell<Option<f64>>,
     timer: RefCell<Option<gpui::Task<()>>>,
@@ -583,6 +584,7 @@ impl MetalFrames {
         renderer.set_display_link_attached(false);
         renderer.set_presents_with_transaction(true);
         if let Some(gesture) = &self.gesture {
+            gesture.entries.set(gesture.entries.get() + 1);
             let interval = if refresh_interval.is_finite() && refresh_interval > 0.0 {
                 refresh_interval
             } else {
@@ -867,6 +869,7 @@ impl MetalFrames {
                 .is_ok_and(|log| log.as_ref().is_some_and(InputLatencyLog::writes_file)),
             "gesture_present": self.gesture.is_some(),
             "gesture_mode": self.is_in_gesture_mode(),
+            "gesture_entries": self.gesture.as_ref().map(|gesture| gesture.entries.get()),
             "woken": self.demand.pending(),
         })
     }
