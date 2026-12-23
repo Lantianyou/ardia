@@ -2772,7 +2772,7 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
         VERIFIER_READY=$(sed -n 's/^ready=//p' "$GITHUB_OUTPUT")
       `;
       const result = spawnSync("bash", ["-eo", "pipefail", "-c", stub + build.run], {
-        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, FULL: "true", APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
+        cwd: dir, encoding: "utf8", env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir,
           GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -2784,32 +2784,6 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       assert.ok(existsSync(join(dir, "win-bins/ardia_app_host.pdb")));
       assert.ok(existsSync(join(dir, "symbols-checked")));
     }
-    const fastDir = mkdtempSync(join(tmpdir(), "windows verifier fast "));
-    t.after(() => rmSync(fastDir, { recursive: true, force: true }));
-    const [fastBin, fastPdb] = restore.with.path.trim().split("\n").map((path) => path.replace("${{ runner.temp }}", fastDir));
-    mkdirSync(dirname(fastBin), { recursive: true });
-    writeFileSync(fastBin, "cached");
-    writeFileSync(fastPdb, "symbols");
-    const fastStub = `
-      cargo() {
-        mkdir -p "target/$TARGET/$APP_PROFILE"
-        echo host > "target/$TARGET/$APP_PROFILE/ardia_app_host.dll"
-        echo symbols > "target/$TARGET/$APP_PROFILE/ardia_app_host.pdb"
-      }
-      node() { echo unexpected > "$RUNNER_TEMP/node-called"; return 43; }
-      pwsh() { return 42; }
-      VERIFIER_READY=true
-    `;
-    const fastResult = spawnSync("bash", ["-eo", "pipefail", "-c", fastStub + build.run], {
-      cwd: fastDir, encoding: "utf8", env: { ...process.env, ...env, FULL: "false", APP_PROFILE: "ci-package", RUNNER_TEMP: fastDir,
-        GITHUB_OUTPUT: join(fastDir, "output"), GITHUB_STEP_SUMMARY: join(fastDir, "summary") },
-    });
-    assert.equal(fastResult.status, 0, fastResult.stdout + fastResult.stderr);
-    assert.ok(existsSync(join(fastDir, "win-bins/ardia_app_host.dll")));
-    assert.ok(existsSync(join(fastDir, "win-bins/ardia-update-verify.exe")));
-    assert.ok(!existsSync(join(fastDir, "win-bins/ardia_app_host.pdb")));
-    assert.ok(!existsSync(join(fastDir, "win-bins/ardia_update_verify.pdb")));
-    assert.ok(!existsSync(join(fastDir, "node-called")));
   }
 });
 
@@ -2821,7 +2795,7 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
   const dir = mkdtempSync(join(tmpdir(), "windows binaries "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "win-bins"));
-  const checkZstd = (step, args, extraEnv = {}) => {
+  const checkZstd = (step, args) => {
     const stub = `
       PATH=/missing
       choco() {
@@ -2830,22 +2804,20 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
       }
     `;
     const result = spawnSync("bash", ["-ec", stub + step.run], {
-      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, ...extraEnv },
+      encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), args);
   };
   assert.equal(build[upload].with.path, "${{ runner.temp }}/win-bins/*.zst");
   assert.equal(build[upload].with["compression-level"], 0);
-  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe", { FULL: "false" });
-  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe ardia_app_host.pdb ardia_update_verify.pdb", { FULL: "true" });
+  checkZstd(build[upload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
   for (const id of ["gpui-x64", "gpui-x64-smoke"]) {
     const { steps } = jobs[id];
     const download = artifact(steps);
     assert.equal(steps[download].with.path, "${{ runner.temp }}/win-bins");
     assert.equal(steps[download + 1].if, steps[download].if);
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst", { FULL: "false" });
-    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst ardia_app_host.pdb.zst ardia_update_verify.pdb.zst", { FULL: "true" });
+    checkZstd(steps[download + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
     assert.ok(download + 1 < steps.findIndex((step) => step.id === "assemble"));
   }
   const armBuild = jobs["gpui-arm64-build"].steps;
@@ -2854,14 +2826,12 @@ test("Windows x64 package and smoke extract both compressed binaries before asse
     "${{ runner.temp }}/win-bins/*.zst", "${{ runner.temp }}/win-bins/vc-redist",
   ]);
   assert.equal(armBuild[armUpload].with["compression-level"], 0);
-  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe", { FULL: "false" });
-  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia-update-verify.exe ardia_app_host.pdb ardia_update_verify.pdb", { FULL: "true" });
+  checkZstd(armBuild[armUpload - 1], "-T0 -1 ardia_app_host.dll ardia_app_host.pdb ardia-update-verify.exe ardia_update_verify.pdb");
   const armPackage = jobs["gpui-arm64"].steps;
   const armDownload = armPackage.findIndex((step) => step.with?.name === "windows-arm64-bins");
   assert.equal(armPackage[armDownload].with.path, "${{ runner.temp }}/win-bins");
   assert.equal(armPackage[armDownload + 1].if, armPackage[armDownload].if);
-  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst", { FULL: "false" });
-  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia-update-verify.exe.zst ardia_app_host.pdb.zst ardia_update_verify.pdb.zst", { FULL: "true" });
+  checkZstd(armPackage[armDownload + 1], "-d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst");
   assert.ok(armDownload + 1 < armPackage.findIndex((step) => step.id === "assemble"));
 });
 
