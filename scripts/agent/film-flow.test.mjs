@@ -13,6 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -20,12 +21,14 @@ import { fileURLToPath } from "node:url";
 import {
   CONTROL_PROTOCOL,
   DEFAULT_FPS,
+  DEFAULT_FRAME,
   HIGH_FPS,
   LAUNCHSERVICES_HELPER,
   MAX_DATA_DIR_BYTES,
   SCENARIOS,
   SLOW_PAGE,
   bundleShortVersion,
+  buildSessionSeed,
   buildSideBySideFilterGraph,
   UsageError,
   assertMotionCoverage,
@@ -83,6 +86,21 @@ const EXPECTED_SCENARIOS = [
 ];
 
 process.env.ARDIA_FILM_PLATFORM = "darwin";
+
+test("tab-hover-card-glass aims both moves at the first row below the toolbar-aligned divider", () => {
+  const scenario = SCENARIOS["tab-hover-card-glass"];
+  const seed = buildSessionSeed({ scenario, mode: "light" });
+  assert.deepEqual(seed.windows[0].frame, DEFAULT_FRAME);
+  assert.deepEqual(seed.tabs.map((tab) => tab.pinned), [false]);
+  const firstRowTop = 54;
+  const toolbarBottom = 9 + 41;
+  const dividerHeight = 21;
+  const rowHeight = 34;
+  const lift = Math.max(0, firstRowTop + dividerHeight / 2 - toolbarBottom);
+  const y = Math.round(firstRowTop - lift + dividerHeight + rowHeight / 2);
+  const hover = scenario.actions.find((step) => step.label === "hover-tab");
+  assert.deepEqual(hover.params.actions, [{ type: "move", x: 90, y }, { type: "move", x: 100, y }]);
+});
 
 test("a step with a fallback asks the older method when the newer one fails, and renames what it answers", async () => {
   const asked = [];
@@ -945,19 +963,24 @@ test("page overlay keyframes follow both recordings' actions despite unequal RPC
   }
 });
 
-test("the slow page holds its headers, then streams its body in chunks, so a load lasts long enough to film", async () => {
-  const delays = [];
-  const schedule = (run, ms) => {
-    delays.push(ms);
-    return setTimeout(run, 0);
-  };
+test("the slow page holds its headers, then streams its body in chunks, so a load lasts long enough to film", async (t) => {
+  const events = [];
+  const writeHead = ServerResponse.prototype.writeHead;
+  t.mock.method(ServerResponse.prototype, "writeHead", function (...args) {
+    events.push("headers");
+    return writeHead.apply(this, args);
+  });
+  const schedule = (run, ms) => setTimeout(() => {
+    events.push(ms);
+    run();
+  }, 0);
   const served = await serveSlowPage({ headerDelayMs: 120, chunks: 3, chunkMs: 60, schedule });
   try {
     const response = await fetch(served.url);
     const body = await response.text();
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type"), /^text\/html/);
-    assert.deepEqual(delays, [120, 60, 60, 60]);
+    assert.deepEqual(events, [120, "headers", 60, 60, 60]);
     assert.deepEqual(body.match(/Chunk \d+ of 3/g), ["Chunk 1 of 3", "Chunk 2 of 3", "Chunk 3 of 3"]);
     assert.match(body, /Loaded\./);
   } finally {

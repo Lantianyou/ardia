@@ -299,7 +299,7 @@ export const SCENARIOS = Object.freeze({
     actions: [
       { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 700, y: 400 }] }, label: "rest-pointer" },
       { type: "wait", ms: 1500, label: "settle-page" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 90, y: 128 }, { type: "move", x: 100, y: 133 }] }, label: "hover-tab" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 90, y: 78 }, { type: "move", x: 100, y: 78 }] }, label: "hover-tab" },
       { type: "wait", ms: 2500, label: "hold-card", capture: "card" },
       { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 700, y: 400 }] }, label: "leave-tab" },
       { type: "wait", ms: 900, label: "settle-final" },
