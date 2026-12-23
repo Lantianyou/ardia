@@ -1,5 +1,6 @@
 import ArdiaDesign
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArdiaShell
@@ -178,5 +179,21 @@ struct HydrationHoldTests {
     model.send(.finishOnboarding)
     model.send(.openSearch(SearchSession(anchor: .address, query: "", incognito: false)))
     #expect(!model.holdsStartForHydration)
+  }
+
+  @Test(arguments: [false, true]) func `launch search waits for the scene, opens once over the restored page and yields to a link`(fromLink: Bool) throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let model = model(core)
+    if fromLink { model.receive(url: try #require(URL(string: "https://work.example/"))) }
+    core.finishOpening()
+    model.openSearchOnLaunch()
+    #expect(model.shell.search == nil)
+    model.scenePhaseChanged(.active)
+    #expect(model.shell.search == (fromLink ? nil : SearchSession(anchor: nil)))
+    #expect(model.shell.surface == .browsing)
+    model.send(.closeSearch)
+    model.scenePhaseChanged(.background)
+    model.scenePhaseChanged(.active)
+    #expect(model.shell.search == nil)
   }
 }

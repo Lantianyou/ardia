@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 launch { ready.externalLinks.collect(::openOutside) }
                 app.settled.first { it }
                 AppIcons.markTask(this@MainActivity)
+                if (app.opensSearchOnLaunch(ready)) ready.newRegularTab()
                 app.pendingIntent.collect { next ->
                     if (next != null) {
                         app.pendingIntent.value = null
