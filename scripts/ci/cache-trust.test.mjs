@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import "../lib/scratch-git.mjs";
 import { checkRepo, checkTexts, evaluate, reaching } from "./cache-trust.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
@@ -208,6 +209,12 @@ test("rust-env and rust-cache-save pass git rev-parse HEAD to gpui-cache-times.p
   });
   assert.equal(recordRes.status, 0, recordRes.stderr);
 
+  const source = join(dir, "crates/demo/lib.rs");
+  const recordedMtime = Math.trunc(statSync(source).mtimeMs);
+  const shifted = new Date(recordedMtime + 60_000);
+  utimesSync(source, shifted, shifted);
+  assert.notEqual(Math.trunc(statSync(source).mtimeMs), recordedMtime);
+
   const restoreRes = spawnSync("bash", ["--norc", "-c", restoreStep.run], {
     cwd: dir,
     encoding: "utf8",
@@ -219,7 +226,8 @@ test("rust-env and rust-cache-save pass git rev-parse HEAD to gpui-cache-times.p
     },
   });
   assert.equal(restoreRes.status, 0, restoreRes.stderr);
-  assert.match(restoreRes.stdout, /Restored timestamps for \d+ unchanged paths/);
+  assert.match(restoreRes.stdout, /Restored timestamps for [1-9]\d* unchanged paths/);
+  assert.equal(Math.trunc(statSync(source).mtimeMs), recordedMtime);
 });
 
 test("Linux saves the restored Flatpak paths only after a trusted cache miss and successful pruning", () => {
