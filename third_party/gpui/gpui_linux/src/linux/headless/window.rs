@@ -14,7 +14,7 @@ use gpui::{
     Bounds, Capslock, DispatchEventResult, GpuSpecs, HeadlessAtlas, Modifiers, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowParams, WindowVisibility,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
 };
 
 struct HeadlessWindowState {
@@ -184,6 +184,9 @@ impl PlatformWindow for HeadlessWindow {
     fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
 
     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
+
+    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
 
     fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
 

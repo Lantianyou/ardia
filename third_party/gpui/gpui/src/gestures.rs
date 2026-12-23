@@ -40,15 +40,6 @@ fn movements_oppose(left: Point<Pixels>, right: Point<Pixels>) -> bool {
     f32::from(left.x) * f32::from(right.x) + f32::from(left.y) * f32::from(right.y) < 0.
 }
 
-fn beyond_slop(movement: Pixels, slop: Pixels) -> Pixels {
-    let beyond = f32::from(movement.abs()) - f32::from(slop);
-    if beyond > 0. {
-        px(beyond * movement.signum())
-    } else {
-        Pixels::ZERO
-    }
-}
-
 /// Tracks the dominant axis across the events in a scroll gesture.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OngoingScroll {
@@ -700,8 +691,6 @@ impl TouchGestureRecognizer {
                             lock_delta_to_axis(&mut delta, axis);
                         }
                         touch.emitted_position = target;
-                        delta.x = beyond_slop(delta.x, self.tuning.touch_slop);
-                        delta.y = beyond_slop(delta.y, self.tuning.touch_slop);
                         recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                             touch.start_position,
                             delta,
