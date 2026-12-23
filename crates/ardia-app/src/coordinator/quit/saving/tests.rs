@@ -388,7 +388,7 @@ fn pages_that_go_down_with_the_session_are_not_shown_as_crashed() {
         let (store, _) =
             BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
         let mock = Arc::new(MockBrowserEngine::started());
-        let app = AppCoordinator::new(Arc::new(store), mock.clone(), CoordinatorConfig::default());
+        let app = AppCoordinator::new(Arc::new(store), mock, CoordinatorConfig::default());
         app.start();
         app.pump();
         let page = ardia_engine::EngineTabId::from_raw(4_711).unwrap();

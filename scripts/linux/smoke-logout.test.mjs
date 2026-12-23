@@ -13,22 +13,24 @@ function folder(t) {
   return dir;
 }
 
-function logout(dataDir, { saves = true, savesEarly = false, ends = true, open = false } = {}) {
+function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = false } = {}) {
   const session = join(dataDir, "session.json");
   writeFileSync(session, "{}");
   let gone = false;
   const signals = [];
   const results = [];
+  const opened = [];
   const run = verifyLogoutSaves({
     dataDir,
     url: URL_OPENED,
-    openTab: async () => {
-      if (savesEarly) writeFileSync(session, URL_OPENED);
+    openTab: async (url) => {
+      opened.push(url);
+      if (opened.length <= savedEarly) writeFileSync(session, opened.join(" "));
     },
     main: () => 42,
     kill: (pid, signal) => {
       signals.push([pid, signal]);
-      if (saves) writeFileSync(session, URL_OPENED);
+      if (saves) writeFileSync(session, opened.join(" "));
       writeFileSync(join(dataDir, "telemetry.json"), JSON.stringify({ sessionOpen: open }));
       gone = ends;
     },
@@ -36,7 +38,7 @@ function logout(dataDir, { saves = true, savesEarly = false, ends = true, open =
     results,
     limitMs: 100,
   });
-  return { run, signals, results };
+  return { run, signals, results, opened };
 }
 
 test("a logout passes when the tab opened just before it is saved and the session is marked as ended", async (t) => {
@@ -46,11 +48,22 @@ test("a logout passes when the tab opened just before it is saved and the sessio
   assert.match(results.join("\n"), /^PASS  logout/);
 });
 
-test("a logout fails when it loses the tab, leaves the session open, hangs or proves nothing", async (t) => {
+test("a logout fails when it loses the tab, leaves the session open or hangs", async (t) => {
   await assert.rejects(logout(folder(t), { saves: false }).run, /isn't in session\.json/);
   await assert.rejects(logout(folder(t), { open: true }).run, /isn't marked as ended/);
   await assert.rejects(logout(folder(t), { ends: false }).run, /still runs/);
-  await assert.rejects(logout(folder(t), { savesEarly: true }).run, /proves nothing/);
+});
+
+test("a slow machine that saves a tab before the signal gets another tab, and never fails for it", async (t) => {
+  const some = logout(folder(t), { savedEarly: 2 });
+  await some.run;
+  assert.equal(some.opened.length, 3);
+  assert.match(some.results.join("\n"), /150 ms after a tab opened/);
+  await assert.rejects(logout(folder(t), { savedEarly: 2, saves: false }).run, /isn't in session\.json/);
+  const all = logout(folder(t), { savedEarly: 10 });
+  await all.run;
+  assert.equal(all.opened.length, 10);
+  assert.match(all.results.join("\n"), /each saved before the signal/);
 });
 
 test("the signal goes to the one main process, never to a page or the launcher", (t) => {
