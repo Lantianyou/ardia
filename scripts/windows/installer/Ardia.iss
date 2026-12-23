@@ -60,7 +60,7 @@ Source: "{#Source}\*"; DestDir: "{code:NewFilesFolder}"; Flags: recursesubdirs c
 Source: "{#ShellManifest}"; DestDir: "{code:NewFilesFolder}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
 #endif
 Source: "{#Icon}"; DestDir: "{code:NewFilesFolder}"; DestName: "Ardia.ico"; Flags: ignoreversion; AfterInstall: PutNewFilesInPlace
-Source: "{#Icon}"; DestDir: "{code:AppFolderUnlessRefused}"; DestName: "Ardia.ico"; Flags: ignoreversion
+Source: "{code:NoFileUnlessRefused}"; DestDir: "{app}"; Flags: external skipifsourcedoesntexist ignoreversion
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\{#Staging}"
@@ -431,7 +431,7 @@ var
   FirstSize, SecondSize: Int64;
 begin
   Result := False;
-  if not FileSize64(First, FirstSize) or not FileSize64(Second, SecondSize) or (FirstSize <> SecondSize) then Exit;
+  if not FileSize64(First, FirstSize) or not FileSize64(Second, SecondSize) or (FirstSize <> SecondSize) or (FirstSize > 1048576) then Exit;
   try
     Result := GetSHA256OfFile(First) = GetSHA256OfFile(Second);
   except
@@ -444,7 +444,7 @@ var
   I: Integer;
 begin
   for I := Names.Count - 1 downto 0 do
-    if (Names[I] <> '{#ShellMarker}') and (Names[I] <> 'chrome.dll') and SameFile(StagingFolder + '\new\' + Names[I], ExpandConstant('{app}\') + Names[I]) then
+    if SameFile(StagingFolder + '\new\' + Names[I], ExpandConstant('{app}\') + Names[I]) then
       Names.Delete(I);
 end;
 
@@ -558,6 +558,20 @@ begin
   Result := Result and StagingCleared;
 end;
 
+function LibrariesFree(Folder: String): Boolean;
+var
+  Deadline: Int64;
+begin
+  Deadline := GetTickCount64 + 5000;
+  Result := not BlocksUpdate(Folder + '\{#ShellMarker}') and not BlocksUpdate(Folder + '\chrome.dll');
+  while not Result and (GetTickCount64 < Deadline) do
+  begin
+    Sleep(250);
+    Result := not BlocksUpdate(Folder + '\{#ShellMarker}') and not BlocksUpdate(Folder + '\chrome.dll');
+  end;
+  if not Result then Log('Update: a program still uses the libraries in ' + Folder);
+end;
+
 function ExistingFolder(Folder: String): String;
 begin
   Result := Folder;
@@ -581,13 +595,16 @@ begin
     MoveToPosition(Names, 'Ardia.build.json', Names.Count);
     Replaced := 0;
     OldKept := KeepOldFiles(Names);
-    Done := OldKept;
+    Done := OldKept and LibrariesFree(ExpandConstant('{app}'));
     if Done then Log('Update: the swap of ' + IntToStr(Names.Count) + ' files begins');
     while Done and (Replaced < Names.Count) do
     begin
       Done := NewFileInPlace(Names[Replaced], Replaced);
       if Done then
-        Replaced := Replaced + 1
+      begin
+        Replaced := Replaced + 1;
+        if Names[Replaced - 1] = 'chrome.dll' then Done := LibrariesFree(StagingFolder + '\old');
+      end
       else
         Log('Update: ' + Names[Replaced] + ' is in use, so the old version stays: ' + SysErrorMessage(DLLGetLastError));
     end;
@@ -622,10 +639,10 @@ begin
   WizardForm.Close;
 end;
 
-function AppFolderUnlessRefused(Param: String): String;
+function NoFileUnlessRefused(Param: String): String;
 begin
   if SwapRefused and WizardSilent then RaiseException(InUseText);
-  Result := ExpandConstant('{app}');
+  Result := ExpandConstant('{tmp}\no-such-file');
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);

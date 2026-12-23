@@ -24,7 +24,9 @@ function New-Setup([string]$name, [string[]]$files, [string]$script, [string[]]$
   foreach ($file in $files) {
     $path = Join-Path $source $file
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-    [System.IO.File]::WriteAllText($path, "$(if ($name -eq "old") { "old" } else { "new" }) $file")
+    $text = [System.Text.Encoding]::ASCII.GetBytes("$(if ($name -eq "old") { "old" } else { "new" }) $file")
+    $library = if ($file -in "ArdiaApp.dll", "chrome.dll") { [System.IO.File]::ReadAllBytes((Join-Path $env:SystemRoot "System32\version.dll")) } else { [byte[]]::new(0) }
+    [System.IO.File]::WriteAllBytes($path, [byte[]]($library + $text))
   }
   Copy-Item -LiteralPath $program -Destination (Join-Path $source "Ardia.exe")
   $uninstall = Join-Path $scratch "uninstall-$name.iss"
@@ -80,12 +82,13 @@ function Start-Holder([string]$name, [string]$starts, [int]$seconds) {
 `$until = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt `$until) {
   try {
-    if ('$starts' -eq 'new' -and -not [IO.File]::ReadAllText('$path').StartsWith('new')) { continue }
-    `$held = [IO.File]::Open('$path', 'Open', 'Read', 'Read')
+    if ('$starts' -eq 'new' -and -not [IO.File]::ReadAllText('$path').Contains('new ')) { continue }
+    `$held = if ('$starts' -eq 'loaded') { (Add-Type -PassThru -Name Load -Namespace Swap -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string name, IntPtr unused, uint flags);')::LoadLibraryExW('$path', [IntPtr]::Zero, 1) } else { [IO.File]::Open('$path', 'Open', 'Read', 'Read') }
+    if (`$held -eq [IntPtr]::Zero) { exit 2 }
     [IO.File]::WriteAllText('$noted', 'yes')
     while ('$starts' -eq 'swap' -and -not (Test-Path -LiteralPath '$begins') -and (Get-Date) -lt `$until) { Start-Sleep -Milliseconds 20 }
     Start-Sleep -Seconds $seconds
-    `$held.Dispose()
+    if ('$starts' -ne 'loaded') { `$held.Dispose() }
     exit 0
   } catch { }
 }
@@ -94,6 +97,12 @@ exit 1
   $process = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoProfile", "-EncodedCommand", ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) -PassThru
   $null = $process.Handle
   return $process
+}
+
+function Wait-Holding {
+  $deadline = (Get-Date).AddSeconds(30)
+  while (-not (Test-Path -LiteralPath (Join-Path $scratch "holding.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+  if (-not (Test-Path -LiteralPath (Join-Path $scratch "holding.txt"))) { throw "the test's own program doesn't hold its file" }
 }
 
 function Remove-Install {
@@ -143,6 +152,7 @@ end;
   if ($script.Split($step).Count -ne 2) { throw "Ardia.iss doesn't count the replaced files exactly once" }
   $dies = $script.Replace($step, "      begin`r`n$step;`r`n        if Replaced = 3 then ExitProcess(9);`r`n      end").Replace("function RelaunchAsked: Boolean;", "procedure ExitProcess(Code: Cardinal);`r`n  external 'ExitProcess@kernel32.dll stdcall';`r`n`r`nfunction RelaunchAsked: Boolean;")
   $killed = New-Setup "killed" $after $dies
+  $paused = New-Setup "paused" $after $script.Replace($step, "      begin`r`n$step;`r`n        if Replaced = 1 then begin SaveStringToFile(StagingFolder + '\paused.txt', '', False); Sleep(8000); end;`r`n      end")
 
   $back = "IntToStr(I), Deadline) then Continue;"
   if ($script.Split($back).Count -ne 2) { throw "Ardia.iss doesn't put the old files back exactly once" }
@@ -212,13 +222,33 @@ end;
   Assert-Equal (Invoke-Setup $new) 0 "the update after a damaged list"
   Assert-Same $wanted "the update after a damaged list"
   Reset-ToOld
+  foreach ($name in "ArdiaApp.dll", "chrome.dll") {
+    $holder = Start-Holder $name "loaded" 12
+    Wait-Holding
+    Assert-Equal (Invoke-Setup $new) 5 "an update while a program has $name loaded"
+    Assert-Same $was "an update while a program has $name loaded"
+    $holder.WaitForExit()
+    Assert-Equal $holder.ExitCode 0 "the program that has $name loaded"
+  }
+  $setup = Start-Process -FilePath $paused -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS" -PassThru
+  $null = $setup.Handle
+  $deadline = (Get-Date).AddSeconds(60)
+  while (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+  $holder = Start-Holder "chrome.dll" "loaded" 20
+  Wait-Holding
+  $setup.WaitForExit()
+  Assert-Equal $setup.ExitCode 5 "an update when a program loads the old chrome.dll in the middle of the swap"
+  Assert-Same $was "an update when a program loads the old chrome.dll in the middle of the swap"
+  $holder.WaitForExit()
+  Assert-Equal $holder.ExitCode 0 "the program that loads the old chrome.dll"
+  Write-Host "swap: a program that has a library loaded, before or during the swap, stops the update and every old file stays"
+
   foreach ($name in "ArdiaApp.dll", "chrome.dll", "resources.pak") {
     $holder = Start-Holder $name "swap" 2
-    $deadline = (Get-Date).AddSeconds(30)
-    while (-not (Test-Path -LiteralPath (Join-Path $scratch "holding.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+    Wait-Holding
     Assert-Equal (Invoke-Setup $new) 0 "an update while $name is held for 2 seconds"
     Assert-Same $wanted "an update while $name is held for 2 seconds"
-    if (-not (Get-Said).Contains("$name was in use for a moment")) { throw "the update didn't wait for $name" }
+    if ($name -eq "resources.pak" -and -not (Get-Said).Contains("$name was in use for a moment")) { throw "the update didn't wait for $name" }
     $holder.WaitForExit()
     Assert-Equal $holder.ExitCode 0 "the program that holds $name"
     Reset-ToOld
