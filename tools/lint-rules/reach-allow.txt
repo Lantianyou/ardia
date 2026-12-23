@@ -86,6 +86,7 @@ crates/ardia-app/src/history_sync.rs::history_worker from apply block_on waits o
 crates/ardia-app/src/history_sync.rs::history_worker from carry block_on waits only in tests that have no spawner; the app awaits the worker
 crates/ardia-app/src/history_sync.rs::history_worker from publish block_on waits only in tests that have no spawner; the app awaits the worker
 crates/ardia-app/src/idle_profiles/folders.rs::dir_identity_match from same_folder_in canonicalize*2+metadata*2 compares two profile folders when a profile is deleted or shares data (#13501)
+crates/ardia-app/src/idle_profiles/folders.rs::is_linked_folder from crates/ardia-app/src/idle_profiles/deletion.rs::remove_folder is_symlink only runs when a profile is deleted, once per engine profile open on the folder (#13501)
 crates/ardia-app/src/import.rs::read_imported_folders from imported_folders read_versioned which bookmark folders earlier imports made, read once when an import merges its bookmarks (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::modified_at from of metadata lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::read_app_shim_profiles from of read_to_string lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)

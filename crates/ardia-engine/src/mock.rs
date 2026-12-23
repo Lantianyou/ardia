@@ -156,6 +156,7 @@ struct MockState {
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
+    idle_unload_error: Option<EngineError>,
     defer_tab_opens: bool,
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
     defer_component_loads: bool,
@@ -552,6 +553,10 @@ impl MockBrowserEngine {
 
     pub fn set_sleeps_unused_natively(&self, natively: bool) {
         self.state.lock().lacks_sleep_if_unused = !natively;
+    }
+
+    pub fn set_idle_unload_error(&self, error: Option<EngineError>) {
+        self.state.lock().idle_unload_error = error;
     }
 
     pub fn profile_loaded_at(&self, path: &str) -> bool {
@@ -1435,6 +1440,9 @@ impl BrowserEngine for MockBrowserEngine {
     fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String> {
         let mut state = self.state.lock();
         state.profile(profile)?;
+        if let Some(error) = &state.idle_unload_error {
+            return Err(error.clone());
+        }
         let busy = state
             .tabs
             .values()
