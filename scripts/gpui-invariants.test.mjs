@@ -4228,6 +4228,13 @@ test("the shared seat device rule rejects every guard it targets when that guard
   }
 });
 
+test("Wayland attach starts without wl_seat so headless or late-input compositors can still open windows", () => {
+  const attach = rustFns(production(read(waylandClient))).find((item) => item.name === "attach")?.body ?? "";
+  assert.doesNotMatch(attach, /seats\s*\.\s*current\(\)[^;]*\?/, "WaylandConnection::attach must not fail when no wl_seat is advertised yet (#14821)");
+  assert.match(attach, /CurrentSeat::new\(seat\.clone\(\)\)/);
+  assert.match(attach, /seat_selection_devices\([^;]*seat\.as_ref\(\)/);
+});
+
 const linuxPageInputRoutes = ["routes_native_view_input", "set_native_view_input"];
 
 function unroutedLinuxPageInput(source) {

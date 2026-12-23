@@ -1529,15 +1529,13 @@ impl WaylandClientStatePtr {
         }
         state.clipboard.set_offer(None);
         state.clipboard.set_primary_offer(None);
-        if let Some(seat) = current {
-            (state.data_device, state.primary_selection) = seat_selection_devices(
-                false,
-                state.globals.data_device_manager.as_ref(),
-                state.globals.primary_selection_manager.as_ref(),
-                &seat,
-                qh,
-            );
-        }
+        (state.data_device, state.primary_selection) = seat_selection_devices(
+            false,
+            state.globals.data_device_manager.as_ref(),
+            state.globals.primary_selection_manager.as_ref(),
+            current.as_ref(),
+            qh,
+        );
     }
 
     fn apply_seat_change(&self, change: SeatChange<wl_seat::WlSeat>, qh: &QueueHandle<Self>) {
@@ -1913,12 +1911,15 @@ fn seat_selection_devices(
     primary_selection_manager: Option<
         &zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     >,
-    seat: &wl_seat::WlSeat,
+    seat: Option<&wl_seat::WlSeat>,
     qh: &QueueHandle<WaylandClientStatePtr>,
 ) -> SeatSelectionDevices {
     if shares_host_display {
         return (None, None);
     }
+    let Some(seat) = seat else {
+        return (None, None);
+    };
     (
         data_device_manager.map(|manager| manager.get_data_device(seat, qh, ())),
         primary_selection_manager.map(|manager| manager.get_device(seat, qh, ())),
@@ -2030,17 +2031,17 @@ impl WaylandConnection {
 
         let (frame_ping, frame_ping_source) =
             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;
-        let seat = seats
-            .current()
-            .cloned()
-            .context("Wayland compositor does not provide wl_seat")?;
+        let seat = seats.current().cloned();
+        if seat.is_none() {
+            log::warn!("Wayland compositor does not provide wl_seat");
+        }
         let foreground_executor = common.borrow().foreground_executor.clone();
         let background_executor = common.borrow().background_executor.clone();
         let globals = Globals::new(
             globals,
             foreground_executor,
             qh.clone(),
-            CurrentSeat::new(Some(seat.clone())),
+            CurrentSeat::new(seat.clone()),
             frame_ping,
         )
         .context("failed to bind required Wayland globals")?;
@@ -2059,7 +2060,7 @@ impl WaylandConnection {
             host.is_some(),
             globals.data_device_manager.as_ref(),
             globals.primary_selection_manager.as_ref(),
-            &seat,
+            seat.as_ref(),
             &qh,
         );
 
@@ -4605,7 +4606,7 @@ mod tests {
             true,
             Some(&data_devices),
             Some(&primary_devices),
-            &seat,
+            Some(&seat),
             &qh,
         );
         connection.flush().unwrap();
@@ -4616,11 +4617,22 @@ mod tests {
         );
         assert!(shared.0.is_none() && shared.1.is_none());
 
+        let without_seat = seat_selection_devices(
+            false,
+            Some(&data_devices),
+            Some(&primary_devices),
+            None,
+            &qh,
+        );
+        connection.flush().unwrap();
+        assert_eq!(requests_sent(&mut server), Vec::new());
+        assert!(without_seat.0.is_none() && without_seat.1.is_none());
+
         let own = seat_selection_devices(
             false,
             Some(&data_devices),
             Some(&primary_devices),
-            &seat,
+            Some(&seat),
             &qh,
         );
         connection.flush().unwrap();
@@ -5397,5 +5409,243 @@ mod tests {
             text_input.cursor_rectangles.borrow().as_slice(),
             &[(10, 20, 1, 18)]
         );
+    }
+
+    struct FakeWaylandCompositor {
+        writer: Arc<std::sync::Mutex<UnixStream>>,
+        registry_id: Arc<std::sync::atomic::AtomicU32>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeWaylandCompositor {
+        fn start(initial_globals: Vec<(u32, &'static str, u32)>) -> (Self, UnixStream) {
+            use std::io::Read as _;
+            use std::sync::Mutex;
+            use std::sync::atomic::{AtomicU32, Ordering};
+
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let writer = Arc::new(Mutex::new(server_stream.try_clone().unwrap()));
+            let registry_id = Arc::new(AtomicU32::new(0));
+            let thread_writer = writer.clone();
+            let thread_registry_id = registry_id.clone();
+
+            let thread = std::thread::spawn(move || {
+                let mut header = [0u8; 8];
+                while server_stream.read_exact(&mut header).is_ok() {
+                    let object_id = u32::from_ne_bytes(header[0..4].try_into().unwrap());
+                    let size_and_opcode = u32::from_ne_bytes(header[4..8].try_into().unwrap());
+                    let size = (size_and_opcode >> 16) as usize;
+                    let opcode = size_and_opcode & 0xffff;
+                    let mut payload = vec![0u8; size.saturating_sub(8)];
+                    if server_stream.read_exact(&mut payload).is_err() {
+                        break;
+                    }
+                    if object_id == 1 && opcode == 1 && payload.len() >= 4 {
+                        let id = u32::from_ne_bytes(payload[0..4].try_into().unwrap());
+                        thread_registry_id.store(id, Ordering::Release);
+                        let mut out = thread_writer.lock().unwrap();
+                        for &(name, interface, version) in &initial_globals {
+                            Self::write_global(&mut out, id, name, interface, version);
+                        }
+                    } else if object_id == 1 && opcode == 0 && payload.len() >= 4 {
+                        let callback_id = u32::from_ne_bytes(payload[0..4].try_into().unwrap());
+                        let mut out = thread_writer.lock().unwrap();
+                        Self::write_event(&mut out, callback_id, 0, &0u32.to_ne_bytes());
+                        Self::write_event(&mut out, 1, 1, &callback_id.to_ne_bytes());
+                    }
+                }
+            });
+
+            (
+                Self {
+                    writer,
+                    registry_id,
+                    thread: Some(thread),
+                },
+                client_stream,
+            )
+        }
+
+        fn write_event(stream: &mut UnixStream, object_id: u32, opcode: u32, payload: &[u8]) {
+            use std::io::Write as _;
+            assert!(payload.len().is_multiple_of(4));
+            let size = (8 + payload.len()) as u32;
+            let mut bytes = Vec::with_capacity(size as usize);
+            bytes.extend_from_slice(&object_id.to_ne_bytes());
+            bytes.extend_from_slice(&((size << 16) | (opcode & 0xffff)).to_ne_bytes());
+            bytes.extend_from_slice(payload);
+            let _ = stream.write_all(&bytes);
+            let _ = stream.flush();
+        }
+
+        fn write_global(
+            stream: &mut UnixStream,
+            registry_id: u32,
+            name: u32,
+            interface: &str,
+            version: u32,
+        ) {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&name.to_ne_bytes());
+            payload.extend_from_slice(&((interface.len() + 1) as u32).to_ne_bytes());
+            payload.extend_from_slice(interface.as_bytes());
+            payload.push(0);
+            while !payload.len().is_multiple_of(4) {
+                payload.push(0);
+            }
+            payload.extend_from_slice(&version.to_ne_bytes());
+            Self::write_event(stream, registry_id, 0, &payload);
+        }
+
+        fn announce_global(&self, name: u32, interface: &str, version: u32) {
+            let registry_id = self.registry_id.load(std::sync::atomic::Ordering::Acquire);
+            assert_ne!(registry_id, 0);
+            let mut out = self.writer.lock().unwrap();
+            Self::write_global(&mut out, registry_id, name, interface, version);
+        }
+
+        fn remove_global(&self, name: u32) {
+            let registry_id = self.registry_id.load(std::sync::atomic::Ordering::Acquire);
+            assert_ne!(registry_id, 0);
+            let mut out = self.writer.lock().unwrap();
+            Self::write_event(&mut out, registry_id, 1, &name.to_ne_bytes());
+        }
+
+        fn send_seat_capabilities(&self, seat_id: u32, capabilities: u32) {
+            let mut out = self.writer.lock().unwrap();
+            Self::write_event(&mut out, seat_id, 0, &capabilities.to_ne_bytes());
+        }
+
+        fn finish(mut self) {
+            let _ = self
+                .writer
+                .lock()
+                .unwrap()
+                .shutdown(std::net::Shutdown::Both);
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
+
+    impl Drop for FakeWaylandCompositor {
+        fn drop(&mut self) {
+            let _ = self
+                .writer
+                .lock()
+                .unwrap()
+                .shutdown(std::net::Shutdown::Both);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn dispatch_until(
+        event_loop: &mut calloop::EventLoop<'static, ()>,
+        mut condition: impl FnMut() -> bool,
+    ) {
+        for _ in 0..100 {
+            if condition() {
+                return;
+            }
+            event_loop
+                .dispatch(Some(Duration::from_millis(10)), &mut ())
+                .unwrap();
+        }
+        assert!(condition(), "timed out waiting for Wayland event");
+    }
+
+    #[test]
+    fn attaches_without_a_seat_and_uses_input_devices_once_one_arrives() {
+        let (compositor, stream) = FakeWaylandCompositor::start(vec![
+            (1, "wl_compositor", 4),
+            (2, "wl_shm", 1),
+            (3, "xdg_wm_base", 6),
+            (4, "wl_data_device_manager", 3),
+        ]);
+        let mut event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let (common, _main_rx, _power_rx) = crate::linux::LinuxCommon::new(event_loop.get_signal());
+        let connection = WaylandConnection::attach(
+            event_loop.handle(),
+            Rc::new(RefCell::new(common)),
+            &GraphicalEnvironment::default(),
+            WaylandSourceKind::Socket(Some(stream)),
+            None,
+        )
+        .expect("Wayland connection should attach without wl_seat");
+
+        {
+            let state = connection.0.borrow();
+            assert!(state.globals.seat.get().is_none());
+            assert!(state.wl_keyboard.is_none());
+            assert!(state.wl_pointer.is_none());
+            assert!(state.data_device.is_none());
+            assert!(state.primary_selection.is_none());
+        }
+
+        connection.set_cursor_style(CursorStyle::PointingHand);
+        connection.hide_cursor_until_mouse_moves();
+        connection.write_to_clipboard(gpui::ClipboardItem::new_string("no seat".to_owned()));
+        connection.write_to_primary(gpui::ClipboardItem::new_string("no seat".to_owned()));
+        assert!(connection.read_from_clipboard().is_none());
+
+        compositor.announce_global(10, "wl_seat", 7);
+        dispatch_until(&mut event_loop, || {
+            connection.0.borrow().globals.seat.get().is_some()
+        });
+        let seat_id = {
+            let state = connection.0.borrow();
+            assert!(state.data_device.is_some());
+            assert!(state.wl_keyboard.is_none());
+            assert!(state.wl_pointer.is_none());
+            state.globals.seat.get().unwrap().id().protocol_id()
+        };
+
+        let pointer_and_keyboard =
+            u32::from(wl_seat::Capability::Pointer) | u32::from(wl_seat::Capability::Keyboard);
+        compositor.send_seat_capabilities(seat_id, pointer_and_keyboard);
+        dispatch_until(&mut event_loop, || {
+            let state = connection.0.borrow();
+            state.wl_keyboard.is_some() && state.wl_pointer.is_some()
+        });
+
+        compositor.remove_global(10);
+        dispatch_until(&mut event_loop, || {
+            connection.0.borrow().globals.seat.get().is_none()
+        });
+        {
+            let state = connection.0.borrow();
+            assert!(state.wl_keyboard.is_none());
+            assert!(state.wl_pointer.is_none());
+            assert!(state.data_device.is_none());
+        }
+
+        drop(connection);
+        compositor.finish();
+    }
+
+    #[test]
+    fn attaches_when_the_only_initial_seat_is_below_the_supported_version() {
+        let (compositor, stream) = FakeWaylandCompositor::start(vec![
+            (1, "wl_compositor", 4),
+            (2, "wl_shm", 1),
+            (3, "xdg_wm_base", 6),
+            (4, "wl_seat", 4),
+        ]);
+        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let (common, _main_rx, _power_rx) = crate::linux::LinuxCommon::new(event_loop.get_signal());
+        let connection = WaylandConnection::attach(
+            event_loop.handle(),
+            Rc::new(RefCell::new(common)),
+            &GraphicalEnvironment::default(),
+            WaylandSourceKind::Socket(Some(stream)),
+            None,
+        )
+        .expect("Wayland connection should attach when initial wl_seat is unsupported");
+
+        assert!(connection.0.borrow().globals.seat.get().is_none());
+        drop(connection);
+        compositor.finish();
     }
 }
