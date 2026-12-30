@@ -1967,6 +1967,7 @@ impl WaylandWindowStatePtr {
             held.resizes_a_page
         };
         self.frame_loop.set(FrameLoop::AwaitingCallback);
+        self.update_ime_enabled();
         if !self.frame_hold.wanted.replace(false) {
             return;
         }

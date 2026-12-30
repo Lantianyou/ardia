@@ -168,13 +168,13 @@ pub(crate) fn tab_target(
 pub(crate) fn surface_origin(
     state: &WaylandClientState,
     surface_id: &ObjectId,
-    window: Option<&WaylandWindowStatePtr>,
+    window: &WaylandWindowStatePtr,
 ) -> Option<Point<Pixels>> {
     let surface = state
         .fast_composition_input_surfaces
         .surfaces
         .get(surface_id)?;
-    if window.is_some_and(|window| !surface.window.ptr_eq(window)) {
+    if !surface.window.ptr_eq(window) {
         return None;
     }
     if let Some(native) = &surface.native
@@ -182,7 +182,7 @@ pub(crate) fn surface_origin(
     {
         return None;
     }
-    Some(window_position(surface, Point::default()))
+    Some(window_position(surface, Point::default()).map(|value| value.round()))
 }
 
 fn window_position(surface: &InputSurface, position: Point<Pixels>) -> Point<Pixels> {
